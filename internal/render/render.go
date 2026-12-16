@@ -71,6 +71,9 @@ type Snapshot struct {
 	Ready     bool            `json:"ready"`
 	ReadyNote string          `json:"ready_note,omitempty"`
 	Metrics   *client.Metrics `json:"metrics,omitempty"`
+	AuthKnown bool            `json:"auth_known,omitempty"`
+	AuthOK    bool            `json:"auth_ok,omitempty"`
+	AuthNote  string          `json:"auth_note,omitempty"`
 	Error     string          `json:"error,omitempty"`
 	FetchedAt time.Time       `json:"fetched_at"`
 }
@@ -115,4 +118,44 @@ func SnapshotText(s Snapshot) string {
 		}
 	}
 	return b.String()
+}
+
+// AmberText renders text in the Aither accent.
+func AmberText(text string) string { return titleStyle.Render(text) }
+
+// Bold renders bold primary text.
+func Bold(text string) string { return lipgloss.NewStyle().Bold(true).Render(text) }
+
+// Pass renders text in the pass color.
+func Pass(text string) string { return passStyle.Render(text) }
+
+// Warn renders text in the warning color.
+func Warn(text string) string { return warnStyle.Render(text) }
+
+// Fail renders text in the failure color.
+func Fail(text string) string { return failStyle.Render(text) }
+
+// Panel renders a titled bordered panel at an exact outer size.
+func Panel(title, content string, width, height int, focused bool) string {
+	if width < 10 {
+		width = 10
+	}
+	if height < 4 {
+		height = 4
+	}
+	border := "#2a2a2a"
+	if focused {
+		border = Amber
+	}
+	head := mutedStyle.Render(strings.ToUpper(title))
+	body := head + "\n" + content
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(border)).
+		Padding(0, 1).
+		Width(width - 2).
+		Height(height - 2).
+		MaxWidth(width).
+		MaxHeight(height).
+		Render(body)
 }

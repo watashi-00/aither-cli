@@ -42,6 +42,22 @@ func rootCmd() *cobra.Command {
 			"design in watashi-00/Aither#206.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		Args:          cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// No subcommand opens the harness, uplink style. Offline
+			// is a state inside the TUI, not an exit.
+			if cfg.JSON || cfg.Plain {
+				ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+				defer cancel()
+				snapshot := tui.FetchSnapshot(ctx, newClient(cfg))
+				if cfg.JSON {
+					return printJSON(snapshot)
+				}
+				fmt.Print(render.SnapshotText(snapshot))
+				return nil
+			}
+			return tui.Run(newClient(cfg), 2*time.Second, version, tui.TabOverview)
+		},
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			render.SetColorEnabled(!cfg.NoColor && !cfg.JSON)
 		},
@@ -126,7 +142,7 @@ func statusCmd(cfg *config.Config) *cobra.Command {
 				}
 				return nil
 			}
-			return tui.Run(c, interval)
+			return tui.Run(c, interval, version, tui.TabOverview)
 		},
 	}
 	cmd.Flags().DurationVar(&interval, "interval", 2*time.Second, "dashboard polling interval")
