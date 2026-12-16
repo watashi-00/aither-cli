@@ -292,7 +292,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	// Chat tab has two modes. Navigation is the default on entering the
-	// tab, so tab, shift+tab, arrows and 1-4 always switch tabs and q
+	// tab, so tab, shift+tab, arrows and 1-3 always switch tabs and q
 	// quits; enter or i starts typing. While typing, keys go to the
 	// prompt, enter sends and esc returns to navigation without leaving
 	// the tab. Tab is never inserted into the prompt.
