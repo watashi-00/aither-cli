@@ -15,19 +15,25 @@ after the admin auth design in
 ```sh
 go build -o aither ./cmd/aither
 
-# Is the service up, are providers ready, does auth work?
-./aither doctor
-./aither doctor --deep        # plus a minimal chat round trip
+# Open the harness: banner, tabs, live state. Offline is a state
+# inside the interface, not an exit; it reconnects on its own.
+./aither
 
-# Live dashboard (q to quit, r to refresh)
-./aither status
+# Scriptable forms stay available:
+./aither doctor               # checks with latency and fix hints
+./aither doctor --deep        # plus a minimal chat round trip
 ./aither status --plain       # one snapshot, no dashboard
 ./aither status --json        # machine-readable snapshot
-
-# Stream one answer
 ./aither chat "What is Aither?"
 echo "What is Aither?" | ./aither chat --json
 ```
+
+The harness has four tabs, uplink style: **Overview** (service state,
+score, issues), **Doctor** (sequential checks, `r` reruns), **Metrics**
+(request counters by route and status, chat operations, in-flight,
+busy rejections, auto-refresh), and **Chat** (prompt with the answer
+streaming in). Navigate with arrows or `j`/`k`, switch tabs with `tab`,
+`shift+tab`, `1`-`4`, `?` opens help, `q` quits.
 
 ## Configuration
 
@@ -51,11 +57,12 @@ Docker deployments a bearer token is required unless
   Exit code is non-zero when an essential check fails. Readiness
   problems warn without failing, since the service is up but a provider
   is not.
-- `aither status [--interval 2s]`: bubbletea dashboard polling
-  `/healthz`, `/readyz`, and `/metrics`. The service exposes request
-  counters by route and status, chat operation counters, an in-flight
-  gauge, and busy rejections. It exposes no latency histogram or
-  uptime, so the CLI does not invent them.
+- `aither` with no subcommand, or `aither status [--interval 2s]`:
+  the bubbletea harness polling `/healthz`, `/readyz`, and `/metrics`.
+  The service exposes request counters by route and status, chat
+  operation counters, an in-flight gauge, and busy rejections. It
+  exposes no latency histogram or uptime, so the CLI does not invent
+  them. `--plain` and `--json` print one snapshot instead.
 - `aither chat [prompt]`: one prompt to `/v1/chat/stream`, deltas
   printed as they arrive, `--json` for the structured final response.
 - `aither version`: print the CLI version.
