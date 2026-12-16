@@ -59,6 +59,11 @@ type checkState struct {
 	latency time.Duration
 }
 
+type pingSample struct {
+	ms float64
+	ok bool
+}
+
 type chatLine struct {
 	role string
 	text string
@@ -78,6 +83,7 @@ type model struct {
 
 	snapshot render.Snapshot
 	loaded   bool
+	pings    []pingSample
 
 	checks       []checkState
 	doctorRun    bool
@@ -220,6 +226,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case snapshotMsg:
 		m.snapshot = render.Snapshot(msg)
 		m.loaded = true
+		m.pings = append(m.pings, pingSample{ms: m.snapshot.PingMS, ok: m.snapshot.PingOK})
+		if len(m.pings) > 120 {
+			m.pings = m.pings[len(m.pings)-120:]
+		}
 		m.clampSel()
 		return m, nil
 	case doctorEventMsg:
@@ -352,38 +362,15 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m model) online() bool { return m.loaded && m.snapshot.Healthy }
 
-func (m model) score() int {
-	if !m.online() {
-		return 0
+// pingLabel is the current /healthz latency, or the offline state.
+func (m model) pingLabel() string {
+	if !m.loaded {
+		return "ping ..."
 	}
-	score := 40
-	if m.snapshot.Ready {
-		score += 30
-	}
-	if m.snapshot.Metrics != nil {
-		score += 20
-	}
-	if m.snapshot.AuthOK {
-		score += 10
-	}
-	return score
-}
-
-func (m model) grade() string {
-	switch s := m.score(); {
-	case s >= 95:
-		return "A"
-	case s >= 85:
-		return "A-"
-	case s >= 70:
-		return "B"
-	case s >= 50:
-		return "C"
-	case s > 0:
-		return "D"
-	default:
+	if !m.snapshot.PingOK {
 		return "offline"
 	}
+	return fmt.Sprintf("%.0f ms", m.snapshot.PingMS)
 }
 
 type item struct {
@@ -533,7 +520,7 @@ func (m model) View() string {
 	}
 	b.WriteString(render.Muted("service observability · health · readiness · metrics · chat") + "\n")
 	context := fmt.Sprintf("%s · %s · updated %s", m.client.BaseURL(), state, updated)
-	score := fmt.Sprintf("%s %d/100", m.grade(), m.score())
+	score := "⌁ " + m.pingLabel()
 	gap := w - lipgloss.Width(context) - lipgloss.Width(score)
 	if gap < 2 {
 		gap = 2
@@ -666,12 +653,7 @@ func (m model) itemDetail(it item, width int) string {
 
 func (m model) overviewDetail(sel item, width int) string {
 	var b strings.Builder
-	big := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(render.Amber))
-	if m.online() {
-		big = big.Foreground(lipgloss.Color("#22c55e"))
-	}
-	b.WriteString(big.Render(fmt.Sprintf("%d", m.score())) + render.Muted("  SCORE / 100") + "\n")
-	b.WriteString(render.AmberText("GRADE "+m.grade()) + "\n\n")
+	b.WriteString(m.pingPanel(width) + "\n")
 	if m.online() {
 		b.WriteString(wrap("The service is up. Health, readiness, auth, and metrics are observed live; nothing is configured from here.", width) + "\n")
 	} else if m.loaded {
@@ -679,13 +661,6 @@ func (m model) overviewDetail(sel item, width int) string {
 	} else {
 		b.WriteString(wrap("Connecting to the service ...", width) + "\n")
 	}
-	barW := width - 2
-	if barW > 48 {
-		barW = 48
-	}
-	filled := barW * m.score() / 100
-	b.WriteString("\n" + render.Pass(strings.Repeat("█", filled)) +
-		render.Muted(strings.Repeat("░", barW-filled)) + "\n")
 	issues := m.issues()
 	b.WriteString("\n" + render.Muted("ISSUES") + "\n")
 	if len(issues) == 0 {
@@ -697,6 +672,108 @@ func (m model) overviewDetail(sel item, width int) string {
 	b.WriteString("\n" + render.Muted("SELECTED") + "\n")
 	b.WriteString(m.itemDetail(sel, width))
 	return b.String()
+}
+
+// pingPanel renders the latency waveform card: dotted grid, dotted
+// trace of recent /healthz latencies, name left and current ping right.
+func (m model) pingPanel(width int) string {
+	cols := width - 2
+	if cols > 64 {
+		cols = 64
+	}
+	if cols < 20 {
+		cols = 20
+	}
+	var b strings.Builder
+	for _, row := range pingWaveform(m.pings, cols, 5) {
+		b.WriteString(row + "\n")
+	}
+	left := render.Bold("aither service")
+	right := render.Pass("⌁ " + m.pingLabel())
+	if !m.snapshot.PingOK && m.loaded {
+		right = render.Fail("⌁ offline")
+	}
+	gap := cols - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 2 {
+		gap = 2
+	}
+	b.WriteString(left + strings.Repeat(" ", gap) + right + "\n")
+	b.WriteString(render.Muted(truncate(m.client.BaseURL()+" · /healthz ping", cols)) + "\n")
+	return b.String()
+}
+
+// pingWaveform draws samples as a dotted trace over a dotted grid.
+// Offline samples leave a gap in the trace.
+func pingWaveform(samples []pingSample, cols, rows int) []string {
+	maxMS := 50.0
+	for _, s := range samples {
+		if s.ok && s.ms > maxMS {
+			maxMS = s.ms
+		}
+	}
+	// cell: 0 grid, 1 trace
+	cells := make([][]int, rows)
+	for r := range cells {
+		cells[r] = make([]int, cols)
+	}
+	if len(samples) > 0 {
+		prevRow := -1
+		for x := 0; x < cols; x++ {
+			// Map column to a fractional sample position, newest at right.
+			pos := float64(len(samples)-1) - float64(cols-1-x)*float64(len(samples))/float64(cols)
+			if pos < 0 {
+				continue
+			}
+			i := int(pos)
+			if i >= len(samples) {
+				i = len(samples) - 1
+			}
+			if !samples[i].ok {
+				prevRow = -1
+				continue
+			}
+			// Nearest sample, no smoothing: a latency spike must
+			// keep its real height in the trace.
+			if pos-float64(i) > 0.5 && i+1 < len(samples) && samples[i+1].ok {
+				i++
+			}
+			ms := samples[i].ms
+			row := rows - 1 - int(ms/maxMS*float64(rows-1)+0.5)
+			if row < 0 {
+				row = 0
+			}
+			if row >= rows {
+				row = rows - 1
+			}
+			cells[row][x] = 1
+			// Connect steep jumps so spikes read as a trace, not dots.
+			if prevRow >= 0 {
+				lo, hi := prevRow, row
+				if lo > hi {
+					lo, hi = hi, lo
+				}
+				for r := lo; r <= hi; r++ {
+					cells[r][x] = 1
+				}
+			}
+			prevRow = row
+		}
+	}
+	out := make([]string, rows)
+	for r := 0; r < rows; r++ {
+		var line strings.Builder
+		for x := 0; x < cols; x++ {
+			if cells[r][x] == 1 {
+				line.WriteString(render.Pass("•"))
+			} else if x%2 == 0 {
+				line.WriteString(render.Dim("·"))
+			} else {
+				line.WriteString(" ")
+			}
+		}
+		out[r] = line.String()
+	}
+	return out
 }
 
 func (m model) metricsPanes(leftW, rightW, rows int) (string, string, string, string) {

@@ -26,12 +26,12 @@ type ChatCount struct {
 // in-flight gauge, and a busy-rejection counter. It exposes no latency
 // histogram and no uptime, so the CLI does not invent them.
 type Metrics struct {
-	Requests        []RouteCount `json:"requests"`
-	ChatOperations  []ChatCount  `json:"chat_operations"`
-	InFlight        int64        `json:"in_flight"`
-	RejectedBusy    int64        `json:"rejected_busy_total"`
-	TotalRequests   int64        `json:"total_requests"`
-	ErrorRequests   int64        `json:"error_requests"`
+	Requests       []RouteCount `json:"requests"`
+	ChatOperations []ChatCount  `json:"chat_operations"`
+	InFlight       int64        `json:"in_flight"`
+	RejectedBusy   int64        `json:"rejected_busy_total"`
+	TotalRequests  int64        `json:"total_requests"`
+	ErrorRequests  int64        `json:"error_requests"`
 }
 
 // ParseMetrics parses the Prometheus text format the service renders.

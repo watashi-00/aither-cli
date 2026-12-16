@@ -166,7 +166,7 @@ func chatCheck(ctx context.Context, c *client.Client) Check {
 		return Check{Name: "chat round trip", State: Fail, Detail: "stream ended without a completed event", Latency: latency}
 	default:
 		return Check{Name: "chat round trip", State: Pass,
-			Detail: fmt.Sprintf("model %s answered, finish %s", completed.Model, completed.FinishReason),
+			Detail:  fmt.Sprintf("model %s answered, finish %s", completed.Model, completed.FinishReason),
 			Latency: latency}
 	}
 }

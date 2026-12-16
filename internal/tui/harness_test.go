@@ -33,6 +33,7 @@ func key(s string) tea.KeyMsg {
 func onlineSnapshot() render.Snapshot {
 	return render.Snapshot{
 		URL: "http://127.0.0.1:8080", Healthy: true, Ready: true,
+		PingMS: 58, PingOK: true,
 		AuthKnown: true, AuthOK: true,
 		Metrics: &client.Metrics{
 			TotalRequests: 16, InFlight: 1,
@@ -54,7 +55,7 @@ func TestHarnessOnlineFrame(t *testing.T) {
 	updated, _ = updated.Update(snapshotMsg(onlineSnapshot()))
 	frame := updated.View()
 	for _, want := range []string{"█████╗", "Overview", "Doctor", "Metrics", "Chat",
-		"online", "100", "GRADE A", "ISSUES", "tab next", "q quit", "aither dev"} {
+		"online", "58 ms", "aither service", "•", "ISSUES", "tab next", "q quit", "aither dev"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("online frame missing %q:\n%s", want, frame)
 		}
@@ -71,7 +72,7 @@ func TestHarnessOfflineIsAState(t *testing.T) {
 	updated, _ = updated.Update(snapshotMsg(offline))
 	frame := updated.View()
 	for _, want := range []string{"offline", "connection refused", "start the service",
-		"GRADE offline"} {
+		"⌁ offline"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("offline frame missing %q:\n%s", want, frame)
 		}
@@ -174,5 +175,38 @@ func TestHarnessChatTypingAndStreaming(t *testing.T) {
 	updated, _ = updated.Update(key("tab"))
 	if frame := updated.View(); !strings.Contains(frame, "SERVICE") {
 		t.Fatalf("tab should leave chat:\n%s", frame)
+	}
+}
+
+func TestPingWaveform(t *testing.T) {
+	samples := []pingSample{{ms: 5, ok: true}, {ms: 6, ok: true}, {ms: 58, ok: true},
+		{ms: 7, ok: true}, {ok: false}, {ms: 5, ok: true}}
+	rows := pingWaveform(samples, 40, 5)
+	if len(rows) != 5 {
+		t.Fatalf("want 5 rows, got %d", len(rows))
+	}
+	joined := strings.Join(rows, "\n")
+	if !strings.Contains(joined, "•") || !strings.Contains(joined, "·") {
+		t.Fatalf("waveform missing trace or grid:\n%s", joined)
+	}
+	// The spike must reach the top row.
+	if !strings.Contains(rows[0], "•") {
+		t.Fatalf("spike should reach top row:\n%s", joined)
+	}
+	empty := pingWaveform(nil, 20, 3)
+	if strings.Contains(strings.Join(empty, ""), "•") {
+		t.Fatal("empty history must not draw a trace")
+	}
+}
+
+func TestOverviewHasNoScoreOrGrade(t *testing.T) {
+	m := NewModel(client.New("http://127.0.0.1:8080", ""), time.Second, "dev", TabOverview)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	updated, _ = updated.Update(snapshotMsg(onlineSnapshot()))
+	frame := updated.View()
+	for _, banned := range []string{"SCORE", "GRADE", "/100"} {
+		if strings.Contains(frame, banned) {
+			t.Fatalf("frame still contains %q:\n%s", banned, frame)
+		}
 	}
 }

@@ -75,6 +75,8 @@ type Snapshot struct {
 	AuthOK    bool            `json:"auth_ok,omitempty"`
 	AuthNote  string          `json:"auth_note,omitempty"`
 	Error     string          `json:"error,omitempty"`
+	PingMS    float64         `json:"ping_ms,omitempty"`
+	PingOK    bool            `json:"ping_ok,omitempty"`
 	FetchedAt time.Time       `json:"fetched_at"`
 }
 
@@ -125,6 +127,11 @@ func AmberText(text string) string { return titleStyle.Render(text) }
 
 // Bold renders bold primary text.
 func Bold(text string) string { return lipgloss.NewStyle().Bold(true).Render(text) }
+
+// Dim renders barely-visible dotted grid text.
+func Dim(text string) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("#2a2a2a")).Render(text)
+}
 
 // Pass renders text in the pass color.
 func Pass(text string) string { return passStyle.Render(text) }

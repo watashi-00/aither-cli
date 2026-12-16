@@ -29,7 +29,7 @@ echo "What is Aither?" | ./aither chat --json
 ```
 
 The harness has four tabs, uplink style: **Overview** (service state,
-score, issues), **Doctor** (sequential checks, `r` reruns), **Metrics**
+ping waveform, issues), **Doctor** (sequential checks, `r` reruns), **Metrics**
 (request counters by route and status, chat operations, in-flight,
 busy rejections, auto-refresh), and **Chat** (prompt with the answer
 streaming in). Navigate with arrows or `j`/`k`, switch tabs with `tab`,

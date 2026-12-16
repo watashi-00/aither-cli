@@ -13,12 +13,15 @@ import (
 // FetchSnapshot observes health, readiness, and metrics once.
 func FetchSnapshot(ctx context.Context, c *client.Client) render.Snapshot {
 	snapshot := render.Snapshot{URL: c.BaseURL(), FetchedAt: time.Now()}
+	start := time.Now()
 	health, err := c.Health(ctx)
+	snapshot.PingMS = float64(time.Since(start).Microseconds()) / 1000
 	if err != nil {
 		snapshot.Error = err.Error()
 		return snapshot
 	}
 	snapshot.Healthy = health.StatusCode == http.StatusOK
+	snapshot.PingOK = snapshot.Healthy
 	if ready, err := c.Ready(ctx); err == nil {
 		snapshot.Ready = ready.StatusCode == http.StatusOK
 		if !snapshot.Ready {
