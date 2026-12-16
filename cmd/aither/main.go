@@ -1,0 +1,202 @@
+// Command aither observes a running Aither service: health, readiness,
+// metrics, and chat streams. It is read-only by design; configuration
+// and admin operations are a future step after the admin auth design
+// in watashi-00/Aither#206.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/watashi-00/aither-cli/internal/client"
+	"github.com/watashi-00/aither-cli/internal/config"
+	"github.com/watashi-00/aither-cli/internal/doctor"
+	"github.com/watashi-00/aither-cli/internal/render"
+	"github.com/watashi-00/aither-cli/internal/tui"
+)
+
+// version is set by goreleaser at release time.
+var version = "dev"
+
+func main() {
+	if err := rootCmd().Execute(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func rootCmd() *cobra.Command {
+	cfg := &config.Config{URL: config.DefaultURL, Token: config.TokenFromEnv()}
+	root := &cobra.Command{
+		Use:   "aither",
+		Short: "Observe a running Aither service",
+		Long: "aither connects to a running Aither service and shows its state: " +
+			"health, readiness, operation metrics, and chat streams.\n\n" +
+			"The CLI is read-only. It never sends configuration or admin " +
+			"requests; that surface is a future step after the admin auth " +
+			"design in watashi-00/Aither#206.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			render.SetColorEnabled(!cfg.NoColor && !cfg.JSON)
+		},
+	}
+	flags := root.PersistentFlags()
+	flags.StringVar(&cfg.URL, "url", cfg.URL, "service base URL")
+	flags.StringVar(&cfg.Token, "token", cfg.Token, "bearer token (default from AITHER_TOKEN)")
+	flags.BoolVar(&cfg.Plain, "plain", false, "styled report without the dashboard")
+	flags.BoolVar(&cfg.JSON, "json", false, "machine-readable JSON output")
+	flags.BoolVar(&cfg.NoColor, "no-color", false, "disable ANSI color")
+
+	root.AddCommand(doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), versionCmd())
+	return root
+}
+
+func newClient(cfg *config.Config) *client.Client {
+	return client.New(cfg.URL, cfg.Token)
+}
+
+func printJSON(value any) error {
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(value)
+}
+
+func doctorCmd(cfg *config.Config) *cobra.Command {
+	var deep bool
+	cmd := &cobra.Command{
+		Use:   "doctor",
+		Short: "Check service, providers, auth, and metrics",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+			defer cancel()
+			if !cfg.JSON {
+				fmt.Println(render.Title("aither doctor") + "  " + render.Muted(cfg.URL))
+			}
+			var onCheck func(doctor.Check)
+			if !cfg.JSON {
+				onCheck = func(check doctor.Check) {
+					fmt.Println(render.CheckLine(check))
+				}
+			}
+			report := doctor.Run(ctx, newClient(cfg), deep, onCheck)
+			if cfg.JSON {
+				if err := printJSON(report); err != nil {
+					return err
+				}
+			} else if report.OK {
+				fmt.Println(render.Muted("all essential checks passed"))
+			} else {
+				fmt.Println(render.Muted("essential checks failed, see hints above"))
+			}
+			if !report.OK {
+				return fmt.Errorf("doctor found essential failures")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&deep, "deep", false, "also run a minimal chat round trip")
+	return cmd
+}
+
+func statusCmd(cfg *config.Config) *cobra.Command {
+	var interval time.Duration
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Live dashboard of service health and metrics",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c := newClient(cfg)
+			if cfg.JSON || cfg.Plain {
+				ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+				defer cancel()
+				snapshot := tui.FetchSnapshot(ctx, c)
+				if cfg.JSON {
+					return printJSON(snapshot)
+				}
+				fmt.Print(render.SnapshotText(snapshot))
+				if snapshot.Error != "" {
+					return fmt.Errorf("%s", snapshot.Error)
+				}
+				return nil
+			}
+			return tui.Run(c, interval)
+		},
+	}
+	cmd.Flags().DurationVar(&interval, "interval", 2*time.Second, "dashboard polling interval")
+	return cmd
+}
+
+func chatCmd(cfg *config.Config) *cobra.Command {
+	return &cobra.Command{
+		Use:   "chat [prompt]",
+		Short: "Send one prompt and stream the answer",
+		Long: "chat sends a single prompt to /v1/chat/stream and prints " +
+			"deltas as they arrive. The prompt comes from the argument or " +
+			"stdin. This observes the stream; it does not configure the service.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			prompt := ""
+			if len(args) == 1 {
+				prompt = args[0]
+			} else {
+				raw, err := io.ReadAll(os.Stdin)
+				if err != nil {
+					return err
+				}
+				prompt = strings.TrimSpace(string(raw))
+			}
+			if prompt == "" {
+				return fmt.Errorf("empty prompt: pass an argument or pipe stdin")
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
+			defer cancel()
+			var completed *client.ChatResponse
+			var streamErr error
+			err := newClient(cfg).ChatStream(ctx, prompt, func(event client.StreamEvent) {
+				switch event.Type {
+				case "delta":
+					if !cfg.JSON {
+						fmt.Print(event.Content)
+					}
+				case "completed":
+					completed = event.Response
+				case "error":
+					streamErr = fmt.Errorf("%s: %s", event.ErrCode, event.ErrMsg)
+				}
+			})
+			if err != nil {
+				return err
+			}
+			if streamErr != nil {
+				return streamErr
+			}
+			if completed == nil {
+				return fmt.Errorf("stream ended without a completed event")
+			}
+			if cfg.JSON {
+				return printJSON(completed)
+			}
+			fmt.Println()
+			fmt.Println(render.Muted(fmt.Sprintf("model %s, finish %s", completed.Model, completed.FinishReason)))
+			return nil
+		},
+	}
+}
+
+func versionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the CLI version",
+		Args:  cobra.NoArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Println("aither " + version)
+		},
+	}
+}
