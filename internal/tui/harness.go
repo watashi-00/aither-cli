@@ -21,12 +21,11 @@ type Tab int
 
 const (
 	TabOverview Tab = iota
-	TabDoctor
 	TabMetrics
 	TabChat
 )
 
-var tabNames = []string{"Overview", "Doctor", "Metrics", "Chat"}
+var tabNames = []string{"Overview", "Metrics", "Chat"}
 
 var bannerLines = []string{
 	`█████╗ ██╗████████╗██╗  ██╗███████╗██████╗ `,
@@ -77,7 +76,7 @@ type model struct {
 	width  int
 	height int
 	tab    Tab
-	sel    [4]int
+	sel    [3]int
 	help   bool
 	quit   bool
 
@@ -193,8 +192,6 @@ func (m model) Init() tea.Cmd {
 func (m model) listLen() int {
 	switch m.tab {
 	case TabOverview:
-		return len(m.overviewItems())
-	case TabDoctor:
 		return len(m.checks)
 	case TabMetrics:
 		if m.snapshot.Metrics == nil || len(m.snapshot.Metrics.Requests) == 0 {
@@ -354,11 +351,11 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		m.sel[m.tab]++
 		m.clampSel()
-	case "1", "2", "3", "4":
+	case "1", "2", "3":
 		m.tab = Tab(key[0] - '1')
 		m.clampSel()
 	case "r":
-		if m.tab == TabDoctor {
+		if m.tab == TabOverview {
 			return m, tea.Batch(m.fetch(), m.startDoctor())
 		}
 		return m, m.fetch()
@@ -579,8 +576,8 @@ func (m model) tabsLine() string {
 
 func (m model) footer() string {
 	keys := "↑↓ move · tab next · r refresh · ? help · q quit"
-	if m.tab == TabDoctor {
-		keys = "↑↓ move · tab next · r rerun · ? help · q quit"
+	if m.tab == TabOverview {
+		keys = "↑↓ move · tab next · r rerun checks · ? help · q quit"
 	}
 	if m.tab == TabChat {
 		if m.chatTyping {
@@ -601,9 +598,9 @@ func (m model) helpText(width int) string {
 	return wrap(`The harness observes a running Aither service. It never sends
 configuration or admin requests.
 
-Tabs: 1 Overview · 2 Doctor · 3 Metrics · 4 Chat
+Tabs: 1 Overview · 2 Metrics · 3 Chat
 Move: up/down arrows or j/k · Switch tab: tab, shift+tab, left/right, h/l
-Doctor: r reruns the checks · Overview/Metrics: r refreshes now
+Overview: r reruns the checks · Metrics: r refreshes now
 Chat: enter or i types a prompt, enter sends, esc navigates, tab switches tab
 Quit: q (ctrl+c anywhere) · Help: ? toggles this overlay
 
@@ -629,27 +626,20 @@ func (m model) listPane(items []item, sel, width int) string {
 
 func (m model) panes(leftW, rightW, rows int) (string, string, string, string) {
 	switch m.tab {
-	case TabDoctor:
-		items := make([]item, len(m.checks))
-		for i, c := range m.checks {
-			items[i] = item{name: c.name, state: c.state, detail: c.detail, hint: c.hint}
-		}
-		sel := m.sel[TabDoctor]
-		right := m.itemDetail(items[sel], rightW)
-		if m.doctorRun {
-			right += "\n\n" + render.AmberText("running checks ...")
-		} else if m.doctorDone {
-			right += "\n\n" + render.Muted("press r to rerun")
-		}
-		return "checks", m.listPane(items, sel, leftW), "detail", right
 	case TabMetrics:
 		return m.metricsPanes(leftW, rightW, rows)
 	case TabChat:
 		return m.chatPanes(leftW, rightW, rows)
 	default:
-		items := m.overviewItems()
+		items := make([]item, len(m.checks))
+		for i, c := range m.checks {
+			items[i] = item{name: c.name, state: c.state, detail: c.detail, hint: c.hint}
+		}
 		sel := m.sel[TabOverview]
-		return "service", m.listPane(items, sel, leftW), "overview", m.overviewDetail(items[sel], rightW)
+		if sel >= len(items) {
+			sel = len(items) - 1
+		}
+		return "checks", m.listPane(items, sel, leftW), "overview", m.overviewDetail(items[sel], rightW)
 	}
 }
 
@@ -669,7 +659,7 @@ func (m model) overviewDetail(sel item, width int) string {
 	if m.online() {
 		b.WriteString(wrap("The service is up. Health, readiness, auth, and metrics are observed live; nothing is configured from here.", width) + "\n")
 	} else if m.loaded {
-		b.WriteString(wrap("The service is offline. Start it and this harness reconnects on its own; press r to retry now, or open Doctor for the full check list.", width) + "\n")
+		b.WriteString(wrap("The service is offline. Start it and this harness reconnects on its own; press r to retry now.", width) + "\n")
 	} else {
 		b.WriteString(wrap("Connecting to the service ...", width) + "\n")
 	}
@@ -683,6 +673,11 @@ func (m model) overviewDetail(sel item, width int) string {
 	}
 	b.WriteString("\n" + render.Muted("SELECTED") + "\n")
 	b.WriteString(m.itemDetail(sel, width))
+	if m.doctorRun {
+		b.WriteString("\n" + render.AmberText("running checks ...") + "\n")
+	} else if m.doctorDone {
+		b.WriteString("\n" + render.Muted("press r to rerun") + "\n")
+	}
 	return b.String()
 }
 

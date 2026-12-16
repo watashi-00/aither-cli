@@ -28,8 +28,8 @@ go build -o aither ./cmd/aither
 echo "What is Aither?" | ./aither chat --json
 ```
 
-The harness has four tabs, uplink style: **Overview** (service state,
-ping waveform, issues), **Doctor** (sequential checks, `r` reruns), **Metrics**
+The harness has three tabs, uplink style: **Overview** (service state,
+ping waveform, sequential checks with `r` to rerun, issues), **Metrics**
 (request counters by route and status, chat operations, in-flight,
 busy rejections, auto-refresh), and **Chat** (prompt with the answer
 streaming in). Navigate with arrows or `j`/`k`, switch tabs with `tab`,

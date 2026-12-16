@@ -56,7 +56,7 @@ func TestHarnessOnlineFrame(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	updated, _ = updated.Update(snapshotMsg(onlineSnapshot()))
 	frame := updated.View()
-	for _, want := range []string{"█████╗", "Overview", "Doctor", "Metrics", "Chat",
+	for _, want := range []string{"█████╗", "Overview", "Metrics", "Chat",
 		"online", "58 ms", "aither service", "•", "ISSUES", "tab next", "q quit", "aither dev"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("online frame missing %q:\n%s", want, frame)
@@ -73,15 +73,15 @@ func TestHarnessOfflineIsAState(t *testing.T) {
 	}
 	updated, _ = updated.Update(snapshotMsg(offline))
 	frame := updated.View()
-	for _, want := range []string{"offline", "connection refused", "start the service",
-		"⌁ offline"} {
+	for _, want := range []string{"offline", "connection refused", "offline. Start it",
+		"⌁ offline", "CHECKS"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("offline frame missing %q:\n%s", want, frame)
 		}
 	}
 	updated, _ = updated.Update(key("down"))
-	if frame := updated.View(); !strings.Contains(frame, "not run, service unreachable") {
-		t.Fatalf("offline skip detail missing:\n%s", frame)
+	if frame := updated.View(); !strings.Contains(frame, "health") {
+		t.Fatalf("offline checks list missing:\n%s", frame)
 	}
 	// r retries instead of exiting.
 	_, cmd := updated.Update(key("r"))
@@ -93,13 +93,13 @@ func TestHarnessOfflineIsAState(t *testing.T) {
 func TestHarnessTabNavigation(t *testing.T) {
 	m := NewModel(client.New("http://127.0.0.1:8080", ""), time.Second, "dev", TabOverview)
 	updated, _ := m.Update(snapshotMsg(onlineSnapshot()))
-	for _, want := range []string{"CHECKS", "ROUTES", "STREAM", "SERVICE"} {
+	for _, want := range []string{"ROUTES", "STREAM", "CHECKS"} {
 		updated, _ = updated.Update(key("tab"))
 		if frame := updated.View(); !strings.Contains(frame, want) {
 			t.Fatalf("tab frame missing %q:\n%s", want, frame)
 		}
 	}
-	updated, _ = updated.Update(key("3"))
+	updated, _ = updated.Update(key("2"))
 	if frame := updated.View(); !strings.Contains(frame, "/v1/chat/stream") {
 		t.Fatalf("metrics tab missing route:\n%s", frame)
 	}
@@ -118,7 +118,7 @@ func TestHarnessTabNavigation(t *testing.T) {
 	}
 }
 
-func TestHarnessDoctorRunsInsideTUI(t *testing.T) {
+func TestHarnessChecksRunInsideOverview(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":
@@ -134,7 +134,7 @@ func TestHarnessDoctorRunsInsideTUI(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m := NewModel(client.New(server.URL, ""), time.Second, "dev", TabDoctor)
+	m := NewModel(client.New(server.URL, ""), time.Second, "dev", TabOverview)
 	cmd := m.Init()
 	if cmd == nil {
 		t.Fatal("Init should start polling and doctor")
