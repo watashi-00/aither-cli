@@ -91,6 +91,7 @@ type model struct {
 	doctorEvents chan doctorEventMsg
 
 	chatInput  string
+	chatTyping bool
 	chatLines  []chatLine
 	chatBusy   bool
 	chatEvents chan chatEventMsg
@@ -293,14 +294,17 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	// Chat tab: typing goes to the prompt, tab still switches tabs.
-	if m.tab == TabChat {
+	// Chat tab has two modes. Navigation is the default on entering the
+	// tab, so tab, shift+tab, arrows and 1-4 always switch tabs and q
+	// quits; enter or i starts typing. While typing, keys go to the
+	// prompt, enter sends and esc returns to navigation without leaving
+	// the tab. Tab is never inserted into the prompt.
+	if m.tab == TabChat && m.chatTyping {
 		switch key {
-		case "tab":
-			m.tab = TabOverview
+		case "esc":
+			m.chatTyping = false
 			return m, nil
-		case "shift+tab":
-			m.tab = TabMetrics
+		case "tab", "shift+tab":
 			return m, nil
 		case "enter":
 			prompt := strings.TrimSpace(m.chatInput)
@@ -327,6 +331,10 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+	}
+	if m.tab == TabChat && (key == "enter" || key == "i") {
+		m.chatTyping = true
+		return m, nil
 	}
 	switch key {
 	case "q", "esc":
@@ -575,7 +583,11 @@ func (m model) footer() string {
 		keys = "↑↓ move · tab next · r rerun · ? help · q quit"
 	}
 	if m.tab == TabChat {
-		keys = "type prompt · enter send · tab next tab · ctrl+c quit"
+		if m.chatTyping {
+			keys = "enter send · esc navigate · ctrl+c quit"
+		} else {
+			keys = "enter type · tab next · ? help · q quit"
+		}
 	}
 	right := "aither " + m.version
 	gap := m.width - lipgloss.Width(keys) - lipgloss.Width(right)
@@ -592,7 +604,7 @@ configuration or admin requests.
 Tabs: 1 Overview · 2 Doctor · 3 Metrics · 4 Chat
 Move: up/down arrows or j/k · Switch tab: tab, shift+tab, left/right, h/l
 Doctor: r reruns the checks · Overview/Metrics: r refreshes now
-Chat: type a prompt, enter streams the answer, tab leaves the tab
+Chat: enter or i types a prompt, enter sends, esc navigates, tab switches tab
 Quit: q (ctrl+c anywhere) · Help: ? toggles this overlay
 
 Offline is a state, not an exit: start the service and the harness

@@ -25,6 +25,8 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyUp}
 	case "enter":
 		return tea.KeyMsg{Type: tea.KeyEnter}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
 	default:
 		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 	}
@@ -161,20 +163,45 @@ func TestHarnessDoctorRunsInsideTUI(t *testing.T) {
 	}
 }
 
-func TestHarnessChatTypingAndStreaming(t *testing.T) {
+func TestHarnessChatModes(t *testing.T) {
 	m := NewModel(client.New("http://127.0.0.1:8080", ""), time.Second, "dev", TabChat)
-	updated, _ := m.Update(key("h"))
-	updated, _ = updated.Update(key("i"))
-	updated, _ = updated.Update(key("q")) // q types in chat, does not quit
-	if frame := updated.View(); !strings.Contains(frame, "hiq▌") {
+	// Navigation mode is the default: tab leaves Chat without typing.
+	updated, _ := m.Update(key("tab"))
+	if updated.(model).tab != TabOverview || updated.(model).chatInput != "" {
+		t.Fatalf("tab should leave chat in navigation mode, tab=%v input=%q",
+			updated.(model).tab, updated.(model).chatInput)
+	}
+	// shift+tab from Chat goes back to Metrics.
+	updated, _ = m.Update(key("shift+tab"))
+	if updated.(model).tab != TabMetrics {
+		t.Fatalf("shift+tab should go back a tab, tab=%v", updated.(model).tab)
+	}
+	// Enter starts typing; typed keys, including q and digits, stay in
+	// the prompt and never switch tabs.
+	updated, _ = m.Update(key("enter"))
+	for _, k := range []string{"h", "i", "q", "1", "2"} {
+		updated, _ = updated.Update(key(k))
+	}
+	if updated.(model).tab != TabChat {
+		t.Fatalf("typing must not switch tabs, tab=%v", updated.(model).tab)
+	}
+	if frame := updated.View(); !strings.Contains(frame, "hiq12▌") {
 		t.Fatalf("chat input missing typed text:\n%s", frame)
 	}
-	updated, _ = updated.Update(chatEventMsg{event: client.StreamEvent{Type: "delta", Content: "hello "}})
-	// No chat in flight: delta without lines is dropped, frame stays sane.
-	_ = updated.View()
+	// Tab while typing is swallowed, never inserted, never navigates.
 	updated, _ = updated.Update(key("tab"))
-	if frame := updated.View(); !strings.Contains(frame, "SERVICE") {
-		t.Fatalf("tab should leave chat:\n%s", frame)
+	if updated.(model).tab != TabChat || updated.(model).chatInput != "hiq12" {
+		t.Fatalf("tab while typing must be ignored, tab=%v input=%q",
+			updated.(model).tab, updated.(model).chatInput)
+	}
+	// Esc returns to navigation without leaving the tab; tab then works.
+	updated, _ = updated.Update(key("esc"))
+	if updated.(model).tab != TabChat || updated.(model).chatTyping {
+		t.Fatal("esc should return to navigation inside chat")
+	}
+	updated, _ = updated.Update(key("tab"))
+	if updated.(model).tab != TabOverview {
+		t.Fatalf("tab after esc should leave chat, tab=%v", updated.(model).tab)
 	}
 }
 

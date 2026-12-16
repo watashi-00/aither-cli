@@ -33,7 +33,9 @@ ping waveform, issues), **Doctor** (sequential checks, `r` reruns), **Metrics**
 (request counters by route and status, chat operations, in-flight,
 busy rejections, auto-refresh), and **Chat** (prompt with the answer
 streaming in). Navigate with arrows or `j`/`k`, switch tabs with `tab`,
-`shift+tab`, `1`-`4`, `?` opens help, `q` quits.
+`shift+tab`, `1`-`4`, `?` opens help, `q` quits. Chat starts in
+navigation mode; `enter` or `i` starts typing, `enter` sends, and `esc`
+returns to navigation.
 
 ## Configuration
 
