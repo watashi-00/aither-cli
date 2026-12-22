@@ -81,18 +81,23 @@ type OfficialEntry struct {
 }
 
 // InstallResult is one installed official extension. Source is
-// "release" or "dev"; Tag and SHA256 describe a release install and
-// Commit describes a development snapshot install.
+// "release", "dev", or "installed" for a dependency that was
+// already present and satisfying. Tag and SHA256 describe a release
+// install and Commit describes a development snapshot install.
+// Dependencies lists the resolved dependency extensions in install
+// order, dependencies before the extension that required them.
 type InstallResult struct {
-	Name    string   `json:"name"`
-	Version string   `json:"version"`
-	Source  string   `json:"source"`
-	Tag     string   `json:"tag,omitempty"`
-	Commit  string   `json:"commit,omitempty"`
-	SHA256  string   `json:"sha256,omitempty"`
-	Path    string   `json:"path"`
-	Files   []string `json:"files"`
-	Status  Status   `json:"status"`
+	Name             string          `json:"name"`
+	Version          string          `json:"version"`
+	Source           string          `json:"source"`
+	Tag              string          `json:"tag,omitempty"`
+	Commit           string          `json:"commit,omitempty"`
+	SHA256           string          `json:"sha256,omitempty"`
+	Path             string          `json:"path"`
+	Files            []string        `json:"files,omitempty"`
+	AlreadyInstalled bool            `json:"already_installed,omitempty"`
+	Dependencies     []InstallResult `json:"dependencies,omitempty"`
+	Status           Status          `json:"status"`
 }
 
 // OfficialClient talks to the GitHub API and codeload for the
@@ -171,19 +176,21 @@ func (c *OfficialClient) List(ctx context.Context) ([]OfficialEntry, error) {
 	return entries, nil
 }
 
-// Install installs the official extension name under dir/<name>/.
+// Install installs the official extension name under dir/<name>/,
+// resolving the dependencies its manifest declares in requires.
 //
 // When a release exists it downloads the highest version's tarball
-// and SHA-256 sidecar, verifies the checksum before extracting, and
-// requires the manifest version to match the release tag. When no
-// release exists it falls back to a development snapshot of main at
-// its current head commit, extracted from the codeload archive of
-// that commit. Either way the archive is extracted into a staging
-// directory with traversal, link, and size checks, the staged
-// manifest must pass CheckPath and name the requested extension, and
-// only then is anything moved into place. A failure therefore leaves
-// no partial installation and keeps a previous installation
-// untouched. An existing dir/<name> is refused unless force is set.
+// and SHA-256 sidecar and verifies the checksum before extracting.
+// When no release exists it falls back to a development snapshot of
+// main at its current head commit, extracted from the codeload
+// archive of that commit. Dependencies resolve recursively from the
+// same official repository: each candidate is downloaded, extracted
+// into a staging directory with traversal, link, and size checks,
+// and validated against every declared restriction and the runtime
+// compatibility before anything is moved into place, so a missing,
+// incompatible, or cyclic dependency installs nothing. A dependency
+// already installed at a satisfying version is kept as is. An
+// existing dir/<name> is refused unless force is set.
 func (c *OfficialClient) Install(ctx context.Context, name, dir string, force bool) (InstallResult, error) {
 	if err := validateOfficialName(name); err != nil {
 		return InstallResult{}, err
@@ -191,52 +198,73 @@ func (c *OfficialClient) Install(ctx context.Context, name, dir string, force bo
 	if dir == "" {
 		dir = "extensions"
 	}
-	target := filepath.Join(dir, name)
-	if err := refuseExisting(target, force); err != nil {
+	if err := refuseExisting(filepath.Join(dir, name), force); err != nil {
 		return InstallResult{}, err
 	}
-
-	releases, err := c.releases(ctx)
+	resolver, err := newDependencyResolver(ctx, c, dir, force)
 	if err != nil {
 		return InstallResult{}, err
 	}
-	if release, ok := bestReleases(releases)[name]; ok {
-		return c.installRelease(ctx, name, release, dir, target, force)
-	}
-	return c.installDevSnapshot(ctx, name, releases, dir, target, force)
+	defer resolver.cleanup()
+	return resolver.install(ctx, name)
 }
 
-func (c *OfficialClient) installRelease(
-	ctx context.Context, name string, release officialRelease, dir, target string, force bool,
-) (InstallResult, error) {
+// stagedExtension is one downloaded and validated extension still
+// sitting in its staging directory, not yet moved into place.
+type stagedExtension struct {
+	name    string
+	staging string
+	target  string
+	files   []string
+	status  Status
+	source  string
+	tag     string
+	commit  string
+	sha256  string
+}
+
+func (staged *stagedExtension) result() InstallResult {
+	return InstallResult{
+		Name: staged.name, Version: staged.status.Manifest.Version,
+		Source: staged.source, Tag: staged.tag, Commit: staged.commit,
+		SHA256: staged.sha256, Path: staged.target,
+		Files: staged.files, Status: staged.status,
+	}
+}
+
+// stageRelease downloads a release tarball, verifies its checksum,
+// and stages it. Nothing is installed yet.
+func (c *OfficialClient) stageRelease(
+	ctx context.Context, name string, release officialRelease, dir string,
+) (*stagedExtension, error) {
 	tarballName := fmt.Sprintf("%s-%s.tar.gz", name, release.version)
 	tarballURL, err := release.assetURL(tarballName)
 	if err != nil {
-		return InstallResult{}, err
+		return nil, err
 	}
 	checksumURL, err := release.assetURL(tarballName + ".sha256")
 	if err != nil {
-		return InstallResult{}, err
+		return nil, err
 	}
 	sidecar, err := c.fetch(ctx, checksumURL, maxOfficialAPIBytes, false)
 	if err != nil {
-		return InstallResult{}, fmt.Errorf("download %s: %w", tarballName+".sha256", err)
+		return nil, fmt.Errorf("download %s: %w", tarballName+".sha256", err)
 	}
 	expected, err := parseChecksumSidecar(sidecar, tarballName)
 	if err != nil {
-		return InstallResult{}, err
+		return nil, err
 	}
 	archive, err := c.fetch(ctx, tarballURL, maxOfficialArchiveBytes, false)
 	if err != nil {
-		return InstallResult{}, fmt.Errorf("download %s: %w", tarballName, err)
+		return nil, fmt.Errorf("download %s: %w", tarballName, err)
 	}
 	sum := sha256.Sum256(archive)
 	actual := hex.EncodeToString(sum[:])
 	if actual != expected {
-		return InstallResult{}, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"SHA-256 mismatch for %s: sidecar %s, downloaded %s", tarballName, expected, actual)
 	}
-	result, err := c.extractAndInstall(name, dir, target, force, archive, "",
+	staged, err := c.stageArchive(name, dir, archive, "",
 		func(status Status) error {
 			if status.Manifest.Version != release.version {
 				return fmt.Errorf(
@@ -246,136 +274,73 @@ func (c *OfficialClient) installRelease(
 			return nil
 		})
 	if err != nil {
-		return InstallResult{}, err
+		return staged, err
 	}
-	result.Source = "release"
-	result.Tag = release.tag
-	result.SHA256 = actual
-	return result, nil
+	staged.source = "release"
+	staged.tag = release.tag
+	staged.sha256 = actual
+	return staged, nil
 }
 
-func (c *OfficialClient) installDevSnapshot(
-	ctx context.Context, name string, releases []officialRelease, dir, target string, force bool,
-) (InstallResult, error) {
-	devEntries, err := c.devEntries(ctx)
-	if err != nil {
-		return InstallResult{}, err
-	}
-	found := false
-	available := map[string]bool{}
-	for _, entry := range devEntries {
-		available[entry.Name] = true
-		if entry.Name == name {
-			found = true
-		}
-	}
-	for released := range bestReleases(releases) {
-		available[released] = true
-	}
-	if !found {
-		names := make([]string, 0, len(available))
-		for availableName := range available {
-			names = append(names, availableName)
-		}
-		sort.Strings(names)
-		if len(names) == 0 {
-			return InstallResult{}, fmt.Errorf(
-				"official extension %q not found: no release and no %s/manifest.lua on %s",
-				name, name, OfficialBranch)
-		}
-		return InstallResult{}, fmt.Errorf(
-			"official extension %q not found: no release and no %s/manifest.lua on %s; available: %s",
-			name, name, OfficialBranch, strings.Join(names, ", "))
-	}
-
-	commit, err := c.headCommit(ctx)
-	if err != nil {
-		return InstallResult{}, err
-	}
-	archiveURL := fmt.Sprintf("%s/%s/%s/tar.gz/%s",
-		c.CodeloadBaseURL, OfficialOwner, OfficialRepo, commit)
-	archive, err := c.fetch(ctx, archiveURL, maxOfficialArchiveBytes, false)
-	if err != nil {
-		return InstallResult{}, fmt.Errorf("download %s archive at %s: %w", OfficialRepo, commit, err)
-	}
+// stageDevSnapshot stages one extension directory from the codeload
+// archive of a resolved head commit.
+func (c *OfficialClient) stageDevSnapshot(
+	name, dir, commit string, archive []byte,
+) (*stagedExtension, error) {
 	prefix := fmt.Sprintf("%s-%s/%s/", OfficialRepo, commit, name)
-	result, err := c.extractAndInstall(name, dir, target, force, archive, prefix, nil)
+	staged, err := c.stageArchive(name, dir, archive, prefix, nil)
 	if err != nil {
-		return InstallResult{}, err
+		return staged, err
 	}
-	result.Source = "dev"
-	result.Commit = commit
-	return result, nil
+	staged.source = "dev"
+	staged.commit = commit
+	return staged, nil
 }
 
-// extractAndInstall extracts archive into a staging directory under
-// dir, keeping only entries under prefix ("" keeps the archive root),
-// validates the staged manifest, and moves it to target.
-func (c *OfficialClient) extractAndInstall(
-	name, dir, target string, force bool, archive []byte, prefix string,
+// stageArchive extracts archive into a staging directory under dir,
+// keeping only entries under prefix ("" keeps the archive root), and
+// validates the staged manifest. Compatibility against the runtime
+// is the caller's check, so dependency errors can name the
+// restriction that pulled the extension in.
+func (c *OfficialClient) stageArchive(
+	name, dir string, archive []byte, prefix string,
 	validate func(Status) error,
-) (InstallResult, error) {
+) (*stagedExtension, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return InstallResult{}, err
+		return nil, err
 	}
 	staging, err := os.MkdirTemp(dir, ".aither-extension-"+name+"-*")
 	if err != nil {
-		return InstallResult{}, err
+		return nil, err
 	}
-	defer os.RemoveAll(staging)
-
+	staged := &stagedExtension{
+		name: name, staging: staging, target: filepath.Join(dir, name),
+	}
 	files, err := extractTarGz(archive, staging, prefix)
 	if err != nil {
-		return InstallResult{}, fmt.Errorf("extract official extension %s: %w", name, err)
+		return staged, fmt.Errorf("extract official extension %s: %w", name, err)
 	}
 	if len(files) == 0 {
-		return InstallResult{}, fmt.Errorf(
+		return staged, fmt.Errorf(
 			"official extension %s archive contains no files under %q", name, prefix)
 	}
-
 	status, err := CheckPath(staging, CurrentCompatibility)
 	if err != nil {
-		return InstallResult{}, fmt.Errorf("installed manifest for %s is invalid: %w", name, err)
+		return staged, fmt.Errorf("installed manifest for %s is invalid: %w", name, err)
 	}
 	if status.Manifest.Name != name && !strings.HasSuffix(status.Manifest.Name, "."+name) {
-		return InstallResult{}, fmt.Errorf(
+		return staged, fmt.Errorf(
 			"official extension %s contains manifest for %s", name, status.Manifest.Name)
 	}
 	if validate != nil {
 		if err := validate(status); err != nil {
-			return InstallResult{}, err
+			return staged, err
 		}
-	}
-	if !status.Supported {
-		return InstallResult{}, fmt.Errorf(
-			"official extension %s declares compatibility %d, which runtime compatibility %d does not support",
-			name, status.Manifest.Compatibility, CurrentCompatibility)
-	}
-
-	if err := refuseExisting(target, force); err != nil {
-		return InstallResult{}, err
-	}
-	if _, err := os.Stat(target); err == nil {
-		if err := os.RemoveAll(target); err != nil {
-			return InstallResult{}, err
-		}
-	} else if err != nil && !os.IsNotExist(err) {
-		return InstallResult{}, err
-	}
-	if err := os.Rename(staging, target); err != nil {
-		return InstallResult{}, err
-	}
-	// The manifest path recorded during validation points at staging.
-	if absolute, err := filepath.Abs(filepath.Join(target, "manifest.lua")); err == nil {
-		status.Manifest.Path = absolute
-	} else {
-		status.Manifest.Path = filepath.Join(target, "manifest.lua")
 	}
 	sort.Strings(files)
-	return InstallResult{
-		Name: name, Version: status.Manifest.Version,
-		Path: target, Files: files, Status: status,
-	}, nil
+	staged.files = files
+	staged.status = status
+	return staged, nil
 }
 
 func refuseExisting(target string, force bool) error {
@@ -562,22 +527,40 @@ type githubContent struct {
 	Content  string `json:"content"`
 }
 
+// devCatalog is the extensions discovered on main, with the parsed
+// manifest of each one whose manifest.lua could be read. Dependency
+// resolution needs the manifest, not just the listed version, to
+// check restrictions before downloading the snapshot archive.
+type devCatalog struct {
+	entries   []OfficialEntry
+	manifests map[string]Manifest
+}
+
 // devEntries discovers extensions on main through the contents API:
 // a root directory is an extension when it holds a manifest.lua. The
 // manifest content comes back base64-encoded in the same response,
 // so the listed version needs no second host.
 func (c *OfficialClient) devEntries(ctx context.Context) ([]OfficialEntry, error) {
+	catalog, err := c.devCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return catalog.entries, nil
+}
+
+func (c *OfficialClient) devCatalog(ctx context.Context) (*devCatalog, error) {
 	endpoint := fmt.Sprintf("%s%s/contents?ref=%s",
 		c.APIBaseURL, c.repoPath(), url.QueryEscape(OfficialBranch))
 	var root []githubContent
 	if err := c.getJSON(ctx, endpoint, &root); err != nil {
 		var apiErr *githubAPIError
 		if errors.As(err, &apiErr) && apiErr.status == http.StatusNotFound {
-			return nil, nil // empty repository: no dev extensions
+			// Empty repository: no dev extensions.
+			return &devCatalog{manifests: map[string]Manifest{}}, nil
 		}
 		return nil, fmt.Errorf("list official extension directories: %w", err)
 	}
-	entries := []OfficialEntry{}
+	catalog := &devCatalog{manifests: map[string]Manifest{}}
 	for _, item := range root {
 		if item.Type != "dir" || validateOfficialName(item.Name) != nil {
 			continue
@@ -592,11 +575,23 @@ func (c *OfficialClient) devEntries(ctx context.Context) ([]OfficialEntry, error
 		entry := OfficialEntry{Name: item.Name, Source: "dev"}
 		if parsed, err := Parse(manifest); err == nil {
 			entry.Version = parsed.Version
+			catalog.manifests[item.Name] = parsed
 		}
-		entries = append(entries, entry)
+		catalog.entries = append(catalog.entries, entry)
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-	return entries, nil
+	sort.Slice(catalog.entries, func(i, j int) bool {
+		return catalog.entries[i].Name < catalog.entries[j].Name
+	})
+	return catalog, nil
+}
+
+func (catalog *devCatalog) entry(name string) (OfficialEntry, bool) {
+	for _, entry := range catalog.entries {
+		if entry.Name == name {
+			return entry, true
+		}
+	}
+	return OfficialEntry{}, false
 }
 
 func (c *OfficialClient) devManifest(ctx context.Context, name string) ([]byte, bool, error) {
