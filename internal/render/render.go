@@ -54,7 +54,7 @@ func CheckLine(check doctor.Check) string {
 	default:
 		mark = mutedStyle.Render("skip")
 	}
-	line := fmt.Sprintf("%s %-18s %s", mark, check.Name, check.Detail)
+	line := fmt.Sprintf("%s %-22s %s", mark, check.Name, check.Detail)
 	if check.Latency > 0 {
 		line += mutedStyle.Render(fmt.Sprintf("  (%s)", check.Latency.Round(time.Millisecond)))
 	}

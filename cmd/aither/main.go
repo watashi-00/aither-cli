@@ -89,7 +89,7 @@ func doctorCmd(cfg *config.Config) *cobra.Command {
 	var deep bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Check service, providers, auth, and metrics",
+		Short: "Check git, gh, service, providers, auth, and metrics",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
@@ -103,7 +103,7 @@ func doctorCmd(cfg *config.Config) *cobra.Command {
 					fmt.Println(render.CheckLine(check))
 				}
 			}
-			report := doctor.Run(ctx, newClient(cfg), deep, onCheck)
+			report := doctor.RunAll(ctx, newClient(cfg), deep, onCheck)
 			if cfg.JSON {
 				if err := printJSON(report); err != nil {
 					return err
