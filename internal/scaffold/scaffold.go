@@ -1,6 +1,7 @@
 // Package scaffold generates the initial files of an Aither extension:
-// manifest, initializer, LuaRocks rockspec, and smoke test. It only
-// writes new local files and refuses to overwrite any existing one.
+// manifest, initializer, typed function declaration, LuaRocks
+// rockspec, and smoke test. It only writes new local files and
+// refuses to overwrite any existing one.
 package scaffold
 
 import (
@@ -89,6 +90,7 @@ func WriteWithOptions(directory, name string, options Options) (string, error) {
 		AitherVersion: options.AitherVersion,
 		Compatibility: options.Compatibility,
 		Entrypoint:    "init",
+		Functions:     "functions",
 	}
 	if err := manifest.Validate(); err != nil {
 		return "", err
@@ -104,6 +106,7 @@ func WriteWithOptions(directory, name string, options Options) (string, error) {
     aither_version = %s,
     compatibility = %d,
     entrypoint = "init",
+    functions = "functions",
     requires = {},
     provides = {}
 }
@@ -121,6 +124,21 @@ func WriteWithOptions(directory, name string, options Options) (string, error) {
     end
 }
 `, slug)},
+		{"functions.lua", `return {
+    run = {
+        description = "Run the extension with an optional message.",
+        params = {
+            message = { type = "string", optional = true }
+        },
+        returns = {
+            type = "table",
+            fields = {
+                message = "string"
+            }
+        }
+    }
+}
+`},
 		{packageName + "-" + options.Version + "-1.rockspec", fmt.Sprintf(`package = %s
 version = %s
 source = {
@@ -139,12 +157,14 @@ build = {
     type = "builtin",
     modules = {
         [ %s ] = "init.lua",
-        [ %s ] = "manifest.lua"
+        [ %s ] = "manifest.lua",
+        [ %s ] = "functions.lua"
     }
 }
 `, strconv.Quote(packageName), strconv.Quote(options.Version+"-1"),
 			strconv.Quote("v"+options.Version), strconv.Quote("Aither extension "+slug),
-			strconv.Quote(moduleName), strconv.Quote(moduleName+".manifest"))},
+			strconv.Quote(moduleName), strconv.Quote(moduleName+".manifest"),
+			strconv.Quote(moduleName+".functions"))},
 		{"test_extension.lua", `local definition = dofile("init.lua")
 local instance = definition.initialize({}, {})
 local result = instance.run({ message = "scaffold works" })
