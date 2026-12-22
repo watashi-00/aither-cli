@@ -103,7 +103,7 @@ func TestListAndDownloadDevkits(t *testing.T) {
 	})
 	mux.HandleFunc("/users/watashi-00/packages", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("package_type") == "npm" {
-			fmt.Fprint(w, `[{"name":"@watashi-00/aither-devkit-js-linux-x64","package_type":"npm"}]`)
+			fmt.Fprint(w, `[{"name":"aither-devkit-js-linux-x64","package_type":"npm"}]`)
 			return
 		}
 		fmt.Fprint(w, `[{"name":"io.github.watashi-00.aither-devkit-java","package_type":"maven"}]`)
