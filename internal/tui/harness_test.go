@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/watashi-00/aither-cli/internal/client"
 	"github.com/watashi-00/aither-cli/internal/devkit"
 	"github.com/watashi-00/aither-cli/internal/extension"
@@ -59,8 +60,8 @@ func TestHarnessOnlineFrame(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	updated, _ = updated.Update(snapshotMsg(onlineSnapshot()))
 	frame := updated.View()
-	for _, want := range []string{"█████╗", "Devkits", "Extensions", "Service", "Doctor",
-		"online", "58 ms", "aither service", "•", "ISSUES", "o overview", "q quit", "aither dev"} {
+	for _, want := range []string{"Devkits", "Extensions", "Service", "Doctor",
+		"online", "58 ms", "SERVICE", "Health", "o Overview", "q quit", "aither dev"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("online frame missing %q:\n%s", want, frame)
 		}
@@ -76,8 +77,7 @@ func TestHarnessOfflineIsAState(t *testing.T) {
 	}
 	updated, _ = updated.Update(snapshotMsg(offline))
 	frame := updated.View()
-	for _, want := range []string{"offline", "connection refused", "offline. Start it",
-		"⌁ offline", "SERVICE CHECKS"} {
+	for _, want := range []string{"offline", "connection refused", "reconnects on its own", "Health"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("offline frame missing %q:\n%s", want, frame)
 		}
@@ -96,7 +96,7 @@ func TestHarnessOfflineIsAState(t *testing.T) {
 func TestHarnessTabNavigation(t *testing.T) {
 	m := NewModel(client.New("http://127.0.0.1:8080", ""), time.Second, "dev", TabDevkits)
 	updated, _ := m.Update(snapshotMsg(onlineSnapshot()))
-	for _, want := range []string{"EXTENSIONS", "SERVICE CHECKS", "CHECKS", "PULL REQUEST DEVKITS"} {
+	for _, want := range []string{"Extensions", "Health", "Development", "Pull requests"} {
 		updated, _ = updated.Update(key("tab"))
 		if frame := updated.View(); !strings.Contains(frame, want) {
 			t.Fatalf("tab frame missing %q:\n%s", want, frame)
@@ -108,15 +108,15 @@ func TestHarnessTabNavigation(t *testing.T) {
 		t.Fatalf("service metrics missing route:\n%s", frame)
 	}
 	updated, _ = updated.Update(key("down"))
-	if frame := updated.View(); !strings.Contains(frame, "4 requests recorded") {
+	if frame := updated.View(); !strings.Contains(frame, "/v1/chat/stream") {
 		t.Fatalf("metrics selection detail missing:\n%s", frame)
 	}
 	updated, _ = updated.Update(key("c"))
-	if frame := updated.View(); !strings.Contains(frame, "STREAM") {
+	if frame := updated.View(); !strings.Contains(frame, "Ask the running service") {
 		t.Fatalf("service chat missing:\n%s", frame)
 	}
 	updated, _ = updated.Update(key("o"))
-	if frame := updated.View(); !strings.Contains(frame, "SERVICE CHECKS") {
+	if frame := updated.View(); !strings.Contains(frame, "Health") {
 		t.Fatalf("service overview missing:\n%s", frame)
 	}
 	updated, _ = updated.Update(key("?"))
@@ -177,10 +177,9 @@ func TestHarnessChecksRunInsideServiceAndDoctor(t *testing.T) {
 	if !current.(model).doctorDone {
 		t.Fatal("doctor run never finished")
 	}
-	current, _ = current.Update(key("down"))
-	current, _ = current.Update(key("down"))
+	current, _ = current.Update(key("4"))
 	frame := current.View()
-	for _, want := range []string{"service reachable", "providers ready", "press r to rerun"} {
+	for _, want := range []string{"providers ready", "service reachable"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("doctor frame missing %q:\n%s", want, frame)
 		}
@@ -210,7 +209,7 @@ func TestHarnessChatModes(t *testing.T) {
 	if updated.(model).tab != TabService {
 		t.Fatalf("typing must not switch tabs, tab=%v", updated.(model).tab)
 	}
-	if frame := updated.View(); !strings.Contains(frame, "hiq12▌") {
+	if frame := updated.View(); !strings.Contains(frame, "hiq12") {
 		t.Fatalf("chat input missing typed text:\n%s", frame)
 	}
 	// Tab while typing is swallowed, never inserted, never navigates.
@@ -309,8 +308,8 @@ func TestDevkitsTabFilterAndDownload(t *testing.T) {
 	}
 	updated, _ = updated.Update(devkitListMsg{result: result})
 	frame := updated.View()
-	for _, want := range []string{"unmerged pull request code", "watashi-00",
-		"abcdef012345", "js-linux-x64", "d download selected"} {
+	for _, want := range []string{"unmerged PR code", "watashi-00",
+		"abcdef012345", "js-linux-x64", "d download"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("devkits frame missing %q:\n%s", want, frame)
 		}
@@ -320,8 +319,8 @@ func TestDevkitsTabFilterAndDownload(t *testing.T) {
 		updated, _ = updated.Update(key(k))
 	}
 	updated, _ = updated.Update(key("enter"))
-	if frame := updated.View(); !strings.Contains(frame, "filter: java") ||
-		!strings.Contains(frame, "PR #270 · java") {
+	if frame := updated.View(); !strings.Contains(frame, `filter "java"`) ||
+		!strings.Contains(frame, "java") {
 		t.Fatalf("filtered devkits frame wrong:\n%s", frame)
 	}
 	_, cmd := updated.Update(key("d"))
@@ -333,7 +332,7 @@ func TestDevkitsTabFilterAndDownload(t *testing.T) {
 		t.Fatalf("downloaded = %+v", fake.downloaded)
 	}
 	if frame := updated.View(); !strings.Contains(frame, "checksum verified") ||
-		!strings.Contains(frame, "sha256") {
+		!strings.Contains(frame, "SHA-256") {
 		t.Fatalf("download result missing:\n%s", frame)
 	}
 	_, cmd = updated.Update(key("a"))
@@ -367,8 +366,7 @@ func TestExtensionsAndDoctorTabs(t *testing.T) {
 	statuses, errors := updated.(model).options.LoadExtensions(".")
 	updated, _ = updated.Update(extensionListMsg{statuses: statuses, errors: errors})
 	frame := updated.View()
-	for _, want := range []string{"com.example.old", "deprecated, still supported",
-		"Aither version", "0.6.0", "compatibility"} {
+	for _, want := range []string{"com.example.old", "deprecated", "Aither", "0.6.0", "Compat"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("extensions frame missing %q:\n%s", want, frame)
 		}
@@ -390,10 +388,91 @@ func TestExtensionsAndDoctorTabs(t *testing.T) {
 	}
 	updated, _ = updated.Update(key("4"))
 	frame = updated.View()
-	for _, want := range []string{"git installed", "gh auth", "packages access",
-		"declared development prerequisites"} {
+	for _, want := range []string{"git installed", "gh auth", "packages access", "Development"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("doctor frame missing %q:\n%s", want, frame)
 		}
+	}
+}
+
+func TestModernFrameGeometryAndBadges(t *testing.T) {
+	fake := &fakeDevkits{}
+	m := NewModelWithOptions(client.New("http://127.0.0.1:8080", ""), time.Second, "dev",
+		TabDevkits, Options{Devkits: fake})
+	for _, size := range [][2]int{{160, 48}, {120, 40}, {90, 30}, {70, 24}} {
+		updated, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		result, err := fake.List(context.Background(), devkit.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated, _ = updated.Update(devkitListMsg{result: result})
+		updated, _ = updated.Update(snapshotMsg(onlineSnapshot()))
+		frame := updated.View()
+		lines := strings.Split(strings.TrimSuffix(frame, "\n"), "\n")
+		if len(lines) != size[1] {
+			t.Fatalf("%dx%d frame has %d lines, want %d:\n%s",
+				size[0], size[1], len(lines), size[1], frame)
+		}
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got > size[0] {
+				t.Fatalf("%dx%d line %d width %d:\n%s", size[0], size[1], i, got, frame)
+			}
+		}
+		for _, want := range []string{"Pull requests", "unmerged PR code", "Download"} {
+			if size[0] >= 90 && !strings.Contains(frame, want) {
+				t.Fatalf("%dx%d frame missing %q:\n%s", size[0], size[1], want, frame)
+			}
+		}
+	}
+	if render.Accent != "#a855f7" || render.Background != "#121212" {
+		t.Fatalf("palette drifted: accent %s background %s",
+			render.Accent, render.Background)
+	}
+}
+
+func TestWindowLinesAndSelectionOutline(t *testing.T) {
+	lines := make([]annotatedLine, 30)
+	for i := range lines {
+		lines[i] = annotatedLine{text: fmt.Sprintf("item-%02d", i), entry: i}
+	}
+	window := windowLines(lines, 25, 5)
+	if len(window) != 5 || window[2] != "item-25" {
+		t.Fatalf("window did not center selection: %v", window)
+	}
+	outline := strings.Join(selectedOutline("selected", 20), "\n")
+	if !strings.Contains(outline, "╭") || !strings.Contains(outline, "│ selected") {
+		t.Fatalf("selection outline missing:\n%s", outline)
+	}
+	if strings.Contains(outline, "48;2") {
+		t.Fatalf("selection outline must not fill a background:\n%q", outline)
+	}
+}
+
+func TestFilterPopupFiltersLiveAndCancels(t *testing.T) {
+	fake := &fakeDevkits{}
+	m := NewModelWithOptions(client.New("http://127.0.0.1:8080", ""), time.Second, "dev",
+		TabDevkits, Options{Devkits: fake})
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	result, err := fake.List(context.Background(), devkit.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, _ = updated.Update(devkitListMsg{result: result})
+	updated, _ = updated.Update(key("/"))
+	for _, k := range []string{"j", "a", "v", "a"} {
+		updated, _ = updated.Update(key(k))
+	}
+	frame := updated.View()
+	for _, want := range []string{"Filter devkits", "› java", "1 match", "PR #270", "enter keep filter"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("filter popup missing %q:\n%s", want, frame)
+		}
+	}
+	if got := updated.(model).devkitFilter; got != "java" {
+		t.Fatalf("live filter = %q, want java", got)
+	}
+	updated, _ = updated.Update(key("esc"))
+	if got := updated.(model).devkitFilter; got != "" {
+		t.Fatalf("esc should restore previous filter, got %q", got)
 	}
 }
