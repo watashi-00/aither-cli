@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/watashi-00/aither-cli/internal/extension"
 )
 
 var (
@@ -45,10 +47,32 @@ func NameFromPath(directory string) string {
 	return base
 }
 
+// Options carries the three manifest versions written by the scaffold.
+type Options struct {
+	Version       string
+	AitherVersion string
+	Compatibility int
+}
+
+// DefaultOptions returns the current extension, Aither, and
+// compatibility versions for a new scaffold.
+func DefaultOptions() Options {
+	return Options{
+		Version:       "1.0.0",
+		AitherVersion: extension.CurrentAitherVersion,
+		Compatibility: extension.CurrentCompatibility,
+	}
+}
+
 // Write creates the scaffold files in directory, which must already
 // exist. It returns the extension slug. No existing file is overwritten:
 // every target is checked before the first write.
 func Write(directory, name string) (string, error) {
+	return WriteWithOptions(directory, name, DefaultOptions())
+}
+
+// WriteWithOptions is Write with explicit manifest versions.
+func WriteWithOptions(directory, name string, options Options) (string, error) {
 	if strings.ContainsAny(directory, ";\r\n") {
 		return "", fmt.Errorf("extension path must not contain semicolons or line breaks")
 	}
@@ -59,6 +83,16 @@ func Write(directory, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	manifest := extension.Manifest{
+		Name:          "com.example." + slug,
+		Version:       options.Version,
+		AitherVersion: options.AitherVersion,
+		Compatibility: options.Compatibility,
+		Entrypoint:    "init",
+	}
+	if err := manifest.Validate(); err != nil {
+		return "", err
+	}
 	moduleSlug := strings.ReplaceAll(slug, "-", "_")
 	packageName := "aither-" + slug
 	moduleName := "aither.extensions." + moduleSlug
@@ -66,13 +100,15 @@ func Write(directory, name string) (string, error) {
 	files := []struct{ name, content string }{
 		{"manifest.lua", fmt.Sprintf(`return {
     name = %s,
-    version = "1.0.0",
-    aither_api = ">=1, <2",
+    version = %s,
+    aither_version = %s,
+    compatibility = %d,
     entrypoint = "init",
     requires = {},
     provides = {}
 }
-`, strconv.Quote("com.example."+slug))},
+`, strconv.Quote(manifest.Name), strconv.Quote(manifest.Version),
+			strconv.Quote(manifest.AitherVersion), manifest.Compatibility)},
 		{"init.lua", fmt.Sprintf(`return {
     initialize = function(runtime, config)
         return {
@@ -85,11 +121,11 @@ func Write(directory, name string) (string, error) {
     end
 }
 `, slug)},
-		{packageName + "-1.0.0-1.rockspec", fmt.Sprintf(`package = %s
-version = "1.0.0-1"
+		{packageName + "-" + options.Version + "-1.rockspec", fmt.Sprintf(`package = %s
+version = %s
 source = {
     url = "git+https://github.com/OWNER/REPOSITORY.git",
-    tag = "v1.0.0"
+    tag = %s
 }
 description = {
     summary = %s,
@@ -106,7 +142,8 @@ build = {
         [ %s ] = "manifest.lua"
     }
 }
-`, strconv.Quote(packageName), strconv.Quote("Aither extension "+slug),
+`, strconv.Quote(packageName), strconv.Quote(options.Version+"-1"),
+			strconv.Quote("v"+options.Version), strconv.Quote("Aither extension "+slug),
 			strconv.Quote(moduleName), strconv.Quote(moduleName+".manifest"))},
 		{"test_extension.lua", `local definition = dofile("init.lua")
 local instance = definition.initialize({}, {})

@@ -29,6 +29,8 @@ go build -o aither ./cmd/aither
 ./aither status --json        # machine-readable snapshot
 ./aither chat "What is Aither?"
 ./aither extension scaffold ./my-extension --name my-extension
+./aither extension check ./my-extension
+./aither extension check ./my-extension --runtime-compatibility 2
 echo "What is Aither?" | ./aither chat --json
 ```
 
@@ -71,6 +73,18 @@ Docker deployments a bearer token is required unless
   them. `--plain` and `--json` print one snapshot instead.
 - `aither chat [prompt]`: one prompt to `/v1/chat/stream`, deltas
   printed as they arrive, `--json` for the structured final response.
+- `aither extension scaffold PATH [--name NAME] [--version VERSION]
+  [--aither-version VERSION] [--compatibility N]`: create an extension
+  whose manifest declares three independent versions: the extension
+  version, the Aither release it was created or updated against, and
+  the extension compatibility contract. Compatibility only moves when
+  an existing extension API changes or is removed; adding API does not
+  move it.
+- `aither extension check [PATH] [--runtime-compatibility N]`: read
+  `manifest.lua` as data, without executing it. When the runtime
+  compatibility contract passes the declared one, the extension is
+  deprecated but still supported and the command exits successfully.
+  Only an invalid manifest or a future compatibility contract fails.
 - `aither version`: print the CLI version.
 
 ## Links
