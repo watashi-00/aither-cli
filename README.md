@@ -60,9 +60,14 @@ Docker deployments a bearer token is required unless
 
 ## Commands
 
-- `aither doctor [--deep]`: sequential checks for reachability, health,
-  readiness, auth, and metrics, each with latency and a fix hint.
-  Exit code is non-zero when an essential check fails. Readiness
+- `aither doctor [--deep]`: development prerequisites first, then the
+  service. Git must be installed with `user.name` and `user.email`
+  configured, and `gh` must be installed and authenticated to
+  github.com; contributing to Aither assumes both. The doctor also
+  warns when the active gh token lacks the `read:packages` scope used
+  by GitHub Packages devkits. Service checks cover reachability,
+  health, readiness, auth, and metrics, each with latency and a fix
+  hint. Exit code is non-zero when an essential check fails. Readiness
   problems warn without failing, since the service is up but a provider
   is not.
 - `aither` with no subcommand, or `aither status [--interval 2s]`:

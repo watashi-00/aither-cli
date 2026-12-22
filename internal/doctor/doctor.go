@@ -31,11 +31,36 @@ type Check struct {
 	Millis  int64         `json:"latency_ms"`
 }
 
-// Report is the full doctor outcome.
+// Report is the full doctor outcome. Checks keeps every result in
+// execution order; Environment and Service split the same results by
+// prerequisite area.
 type Report struct {
-	URL    string  `json:"url"`
-	Checks []Check `json:"checks"`
-	OK     bool    `json:"ok"`
+	URL         string  `json:"url"`
+	Environment []Check `json:"environment,omitempty"`
+	Service     []Check `json:"service,omitempty"`
+	Checks      []Check `json:"checks"`
+	OK          bool    `json:"ok"`
+}
+
+// RunAll checks development prerequisites first, then the service.
+// Environment failures are essential: git and gh are declared
+// dependencies of the development CLI, not optional helpers.
+func RunAll(ctx context.Context, c *client.Client, deep bool, onCheck func(Check)) Report {
+	environment := RunEnvironment(ctx, onCheck)
+	service := Run(ctx, c, deep, onCheck)
+	report := Report{
+		URL:         c.BaseURL(),
+		Environment: environment,
+		Service:     service.Checks,
+		Checks:      append(append([]Check{}, environment...), service.Checks...),
+		OK:          service.OK,
+	}
+	for _, check := range environment {
+		if check.State == Fail {
+			report.OK = false
+		}
+	}
+	return report
 }
 
 // Run executes the checks in order. onCheck, when set, receives each
