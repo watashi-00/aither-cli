@@ -31,6 +31,9 @@ go build -o aither ./cmd/aither
 ./aither extension scaffold ./my-extension --name my-extension
 ./aither extension check ./my-extension
 ./aither extension check ./my-extension --runtime-compatibility 2
+./aither devkit list --pr 270
+./aither devkit download js-linux-x64 --pr 270
+./aither devkit download --all --pr 270
 echo "What is Aither?" | ./aither chat --json
 ```
 
@@ -60,6 +63,22 @@ Docker deployments a bearer token is required unless
 
 ## Commands
 
+- `aither devkit list [--pr N] [--version TEXT] [--query TEXT]
+  [--state open|closed|all]`: recent pull request devkits from GitHub
+  Packages, joined with pull request title, author, state, and head
+  commit. A version such as `0.7.0-pr.270.abcdef012345` names the base
+  release, pull request, and commit it was built from.
+- `aither devkit download [ID...|--all] --pr N [--version TEXT]`:
+  download one devkit, several, or every published devkit for the
+  selection. Pull request devkits are unmerged code, so the CLI shows
+  author and commit first, verifies npm integrity or the Maven SHA-256
+  sidecar, verifies metadata embedded in the artifact, and records the
+  verified SHA-256 in `metadata.json` next to the file.
+- `aither devkit retention`: dry run of the cleanup policy. Keep the
+  newest build per devkit for open pull requests, mark superseded
+  builds after 7 days, and mark the last build of a closed or merged
+  pull request after 14 days. It never deletes. The full publishing
+  contract is in [docs/devkits.md](docs/devkits.md).
 - `aither doctor [--deep]`: development prerequisites first, then the
   service. Git must be installed with `user.name` and `user.email`
   configured, and `gh` must be installed and authenticated to

@@ -28,6 +28,7 @@ var version = "dev"
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
@@ -71,7 +72,7 @@ func rootCmd() *cobra.Command {
 	flags.BoolVar(&cfg.JSON, "json", false, "machine-readable JSON output")
 	flags.BoolVar(&cfg.NoColor, "no-color", false, "disable ANSI color")
 
-	root.AddCommand(doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), extensionCmd(cfg), versionCmd())
+	root.AddCommand(devkitCmd(cfg), doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), extensionCmd(cfg), versionCmd())
 	return root
 }
 
