@@ -24,14 +24,15 @@ const (
 
 // Manifest is the version and identity data declared by manifest.lua.
 type Manifest struct {
-	Name          string `json:"name"`
-	Version       string `json:"version"`
-	AitherVersion string `json:"aither_version,omitempty"`
-	Compatibility int    `json:"compatibility"`
-	Entrypoint    string `json:"entrypoint"`
-	Functions     string `json:"functions,omitempty"`
-	LegacyAPI     string `json:"legacy_aither_api,omitempty"`
-	Path          string `json:"path,omitempty"`
+	Name          string        `json:"name"`
+	Version       string        `json:"version"`
+	AitherVersion string        `json:"aither_version,omitempty"`
+	Compatibility int           `json:"compatibility"`
+	Entrypoint    string        `json:"entrypoint"`
+	Functions     string        `json:"functions,omitempty"`
+	Requires      []Requirement `json:"requires,omitempty"`
+	LegacyAPI     string        `json:"legacy_aither_api,omitempty"`
+	Path          string        `json:"path,omitempty"`
 }
 
 // Status is the result of checking a manifest against a runtime
@@ -89,6 +90,11 @@ func Parse(content []byte) (Manifest, error) {
 		Functions:     stringsByField["functions"],
 		LegacyAPI:     stringsByField["aither_api"],
 	}
+	requires, err := parseRequires(content)
+	if err != nil {
+		return Manifest{}, err
+	}
+	manifest.Requires = requires
 	if manifest.Compatibility == 0 && manifest.LegacyAPI != "" {
 		match := legacyAPIPattern.FindStringSubmatch(strings.TrimSpace(manifest.LegacyAPI))
 		if match == nil {
@@ -126,6 +132,14 @@ func (m Manifest) Validate() error {
 	}
 	if m.Functions != "" && !entrypointPattern.MatchString(m.Functions) {
 		return fmt.Errorf("manifest functions must be a dotted Lua module name")
+	}
+	for _, requirement := range m.Requires {
+		if err := requirement.validate(); err != nil {
+			return err
+		}
+		if requirement.Name == m.Name {
+			return fmt.Errorf("manifest must not require itself: %q", requirement.String())
+		}
 	}
 	return nil
 }
