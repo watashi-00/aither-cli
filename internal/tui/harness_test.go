@@ -60,8 +60,8 @@ func TestHarnessOnlineFrame(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	updated, _ = updated.Update(snapshotMsg(onlineSnapshot()))
 	frame := updated.View()
-	for _, want := range []string{"█████╗", "Devkits", "Extensions", "Service", "Doctor",
-		"online", "58 ms", "aither service", "•", "ISSUES", "o overview", "q quit", "aither dev"} {
+	for _, want := range []string{"devkits", "Devkits", "Extensions", "Service", "Doctor",
+		"online", "58 ms", "aither service", "Health", "o · m · c", "q quit", "aither dev"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("online frame missing %q:\n%s", want, frame)
 		}
@@ -77,8 +77,8 @@ func TestHarnessOfflineIsAState(t *testing.T) {
 	}
 	updated, _ = updated.Update(snapshotMsg(offline))
 	frame := updated.View()
-	for _, want := range []string{"offline", "connection refused", "offline. Start it",
-		"⌁ offline", "SERVICE CHECKS"} {
+	for _, want := range []string{"offline", "connection refused", "reconnects on its own",
+		"⌁ offline", "Service checks"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("offline frame missing %q:\n%s", want, frame)
 		}
@@ -97,7 +97,7 @@ func TestHarnessOfflineIsAState(t *testing.T) {
 func TestHarnessTabNavigation(t *testing.T) {
 	m := NewModel(client.New("http://127.0.0.1:8080", ""), time.Second, "dev", TabDevkits)
 	updated, _ := m.Update(snapshotMsg(onlineSnapshot()))
-	for _, want := range []string{"EXTENSIONS", "SERVICE CHECKS", "CHECKS", "PULL REQUEST DEVKITS"} {
+	for _, want := range []string{"Extensions", "Service checks", "Checks", "Pull request devkits"} {
 		updated, _ = updated.Update(key("tab"))
 		if frame := updated.View(); !strings.Contains(frame, want) {
 			t.Fatalf("tab frame missing %q:\n%s", want, frame)
@@ -113,11 +113,11 @@ func TestHarnessTabNavigation(t *testing.T) {
 		t.Fatalf("metrics selection detail missing:\n%s", frame)
 	}
 	updated, _ = updated.Update(key("c"))
-	if frame := updated.View(); !strings.Contains(frame, "STREAM") {
+	if frame := updated.View(); !strings.Contains(frame, "Stream") {
 		t.Fatalf("service chat missing:\n%s", frame)
 	}
 	updated, _ = updated.Update(key("o"))
-	if frame := updated.View(); !strings.Contains(frame, "SERVICE CHECKS") {
+	if frame := updated.View(); !strings.Contains(frame, "Service checks") {
 		t.Fatalf("service overview missing:\n%s", frame)
 	}
 	updated, _ = updated.Update(key("?"))
@@ -211,7 +211,7 @@ func TestHarnessChatModes(t *testing.T) {
 	if updated.(model).tab != TabService {
 		t.Fatalf("typing must not switch tabs, tab=%v", updated.(model).tab)
 	}
-	if frame := updated.View(); !strings.Contains(frame, "hiq12▌") {
+	if frame := updated.View(); !strings.Contains(frame, "hiq12▏") {
 		t.Fatalf("chat input missing typed text:\n%s", frame)
 	}
 	// Tab while typing is swallowed, never inserted, never navigates.
@@ -310,8 +310,8 @@ func TestDevkitsTabFilterAndDownload(t *testing.T) {
 	}
 	updated, _ = updated.Update(devkitListMsg{result: result})
 	frame := updated.View()
-	for _, want := range []string{"unmerged pull request code", "watashi-00",
-		"abcdef012345", "js-linux-x64", "d download selected"} {
+	for _, want := range []string{"unmerged code", "watashi-00",
+		"abcdef012345", "js-linux-x64", "d download"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("devkits frame missing %q:\n%s", want, frame)
 		}
@@ -392,7 +392,7 @@ func TestExtensionsAndDoctorTabs(t *testing.T) {
 	updated, _ = updated.Update(key("4"))
 	frame = updated.View()
 	for _, want := range []string{"git installed", "gh auth", "packages access",
-		"declared development prerequisites"} {
+		"Packages access"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("doctor frame missing %q:\n%s", want, frame)
 		}
@@ -422,8 +422,8 @@ func TestModernFrameGeometryAndBadges(t *testing.T) {
 				t.Fatalf("%dx%d line %d width %d:\n%s", size[0], size[1], i, got, frame)
 			}
 		}
-		for _, want := range []string{"Devkits 2", "open · current",
-			"unmerged pull request code", "service online"} {
+		for _, want := range []string{"Pull request devkits",
+			"unmerged code", "online", "Summary"} {
 			if size[0] >= 90 && !strings.Contains(frame, want) {
 				t.Fatalf("%dx%d frame missing %q:\n%s", size[0], size[1], want, frame)
 			}

@@ -23,24 +23,27 @@ const Accent = "#a855f7"
 const Background = "#121212"
 
 // Surface is the flat panel fill, one step above the background.
-const Surface = "#171717"
+const Surface = "#16131d"
 
 // Border is the resting panel border.
-const Border = "#2a2a2a"
+const Border = "#352b4d"
 
 // Text is the primary foreground.
-const Text = "#e5e5e5"
+const Text = "#ece9f5"
 
 // AccentTint is the flat purple-gray fill behind the selected row
 // and the active tab.
 const AccentTint = "#2e1a47"
+
+// SurfaceRaised is the fill for chips and the active tab pill.
+const SurfaceRaised = "#241b3a"
 
 var (
 	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(Accent))
 	passStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#22c55e"))
 	warnStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#eab308"))
 	failStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#ef4444"))
-	mutedStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#a3a3a3"))
+	mutedStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#a79fc0"))
 	borderStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color(Border)).
 			Background(lipgloss.Color(Surface)).Padding(0, 1)
@@ -203,8 +206,11 @@ func SurfaceFill(content string) string {
 	return FillAfterReset(content, Surface)
 }
 
-// Panel renders a titled bordered panel at an exact outer size.
-func Panel(title, content string, width, height int, focused bool) string {
+// Panel renders a bordered panel at an exact outer size. The
+// title row carries an accent dot and the title on the left and an
+// optional action hint on the right; an empty title starts the
+// content at the top, for detail panes that draw their own header.
+func Panel(title, action, content string, width, height int, focused bool) string {
 	if width < 10 {
 		width = 10
 	}
@@ -213,23 +219,61 @@ func Panel(title, content string, width, height int, focused bool) string {
 	}
 	border := Border
 	if focused {
-		border = Accent
+		border = "#4c3a75"
 	}
-	head := lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.Color(Text)).Render(strings.ToUpper(title))
-	lines := strings.Split(head+"\n"+content, "\n")
-	if len(lines) > height-2 {
-		lines = lines[:height-2]
+	innerW := width - 6 // border plus two columns of padding a side
+	var head string
+	if title != "" {
+		left := AccentText("●") + " " + lipgloss.NewStyle().Bold(true).
+			Foreground(lipgloss.Color(Text)).Render(title)
+		head = left
+		if action != "" {
+			right := AccentText(action)
+			gap := innerW - lipgloss.Width(left) - lipgloss.Width(right)
+			if gap >= 2 {
+				head += strings.Repeat(" ", gap) + right
+			}
+		}
+		head += "\n\n"
+	}
+	lines := strings.Split(head+content, "\n")
+	if len(lines) > height-4 {
+		lines = lines[:height-4]
 	}
 	body := SurfaceFill(strings.Join(lines, "\n"))
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color(border)).
 		Background(lipgloss.Color(Surface)).
-		Padding(0, 1).
+		Padding(1, 2).
 		Width(width - 2).
 		Height(height - 2).
 		MaxWidth(width).
 		MaxHeight(height).
 		Render(body)
+}
+
+// PanelContentHeight is the number of content lines a panel of the
+// given outer height can show below its title row.
+func PanelContentHeight(height int, titled bool) int {
+	n := height - 4
+	if titled {
+		n -= 2
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// Rule renders a full width dim purple divider.
+func Rule(width int) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("#3d2f5e")).
+		Render(strings.Repeat("─", width))
+}
+
+// ItalicAccent renders the tagline at the top right.
+func ItalicAccent(text string) string {
+	return lipgloss.NewStyle().Italic(true).
+		Foreground(lipgloss.Color(Accent)).Render(text)
 }
