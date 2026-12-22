@@ -12,34 +12,51 @@ import (
 	"github.com/watashi-00/aither-cli/internal/config"
 	"github.com/watashi-00/aither-cli/internal/devkit"
 	"github.com/watashi-00/aither-cli/internal/render"
+	"github.com/watashi-00/aither-cli/internal/tui"
 )
 
+func devkitFilterDefault() devkit.Filter {
+	return devkit.Filter{State: "all", Limit: 50}
+}
+
+func runDevkitList(cmd *cobra.Command, cfg *config.Config, filter devkit.Filter) error {
+	ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+	defer cancel()
+	result, err := devkit.NewClient().List(ctx, filter)
+	if err != nil {
+		return err
+	}
+	if cfg.JSON {
+		return printJSON(result)
+	}
+	printDevkitEntries(result)
+	return nil
+}
+
 func devkitCmd(cfg *config.Config) *cobra.Command {
-	filter := devkit.Filter{State: "all", Limit: 50}
+	filter := devkitFilterDefault()
 	cmd := &cobra.Command{
 		Use:   "devkit",
 		Short: "List and download pull request devkits from GitHub Packages",
-		Long: "devkit lists Aither development kits published to GitHub " +
+		Long: "devkit opens the Devkits tab. Subcommands list and " +
+			"download Aither development kits published to GitHub " +
 			"Packages for pull requests. Every version names its pull " +
 			"request and commit. Downloads verify checksum and embedded " +
 			"metadata before installing anything.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cfg.JSON || cfg.Plain {
+				return runDevkitList(cmd, cfg, filter)
+			}
+			return tui.Run(newClient(cfg), 2*time.Second, version, tui.TabDevkits)
+		},
 	}
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List recent pull request devkits",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
-			defer cancel()
-			result, err := devkit.NewClient().List(ctx, filter)
-			if err != nil {
-				return err
-			}
-			if cfg.JSON {
-				return printJSON(result)
-			}
-			printDevkitEntries(result)
-			return nil
+			return runDevkitList(cmd, cfg, filter)
 		},
 	}
 	addDevkitFilterFlags(listCmd, &filter)

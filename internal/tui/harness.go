@@ -1,31 +1,50 @@
-// Package tui is the uplink-style harness: banner, tabs, a navigable
-// list pane and a detail pane, live polling, and an offline state that
-// stays inside the interface. Read-only observation only.
+// Package tui is the uplink-style development harness: banner, tabs,
+// a navigable list pane and a detail pane, pull request devkits,
+// extensions, service observation, and doctor checks. Service
+// observation is read-only; local actions are explicit downloads and
+// extension scaffolding.
 package tui
 
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/watashi-00/aither-cli/internal/client"
+	"github.com/watashi-00/aither-cli/internal/devkit"
 	"github.com/watashi-00/aither-cli/internal/doctor"
+	"github.com/watashi-00/aither-cli/internal/extension"
 	"github.com/watashi-00/aither-cli/internal/render"
+	"github.com/watashi-00/aither-cli/internal/scaffold"
 )
 
 // Tab identifies one harness tab.
 type Tab int
 
 const (
-	TabOverview Tab = iota
-	TabMetrics
-	TabChat
+	TabDevkits Tab = iota
+	TabExtensions
+	TabService
+	TabDoctor
 )
 
-var tabNames = []string{"Overview", "Metrics", "Chat"}
+var tabNames = []string{"Devkits", "Extensions", "Service", "Doctor"}
+
+// ServiceView identifies one grouped service subview.
+type ServiceView int
+
+const (
+	ServiceOverview ServiceView = iota
+	ServiceMetrics
+	ServiceChat
+)
+
+var serviceViewNames = []string{"Overview", "Metrics", "Chat"}
 
 var bannerLines = []string{
 	`█████╗ ██╗████████╗██╗  ██╗███████╗██████╗ `,
@@ -50,6 +69,26 @@ type chatEventMsg struct {
 	done  bool
 }
 
+type devkitListMsg struct {
+	result devkit.Result
+	err    error
+}
+
+type devkitDownloadMsg struct {
+	results []devkit.DownloadResult
+	err     error
+}
+
+type extensionListMsg struct {
+	statuses []extension.Status
+	errors   []string
+}
+
+type extensionScaffoldMsg struct {
+	path string
+	err  error
+}
+
 type checkState struct {
 	name    string
 	state   string // pending, running, pass, warn, fail, skip
@@ -68,17 +107,53 @@ type chatLine struct {
 	text string
 }
 
+type devkitService interface {
+	List(ctx context.Context, filter devkit.Filter) (devkit.Result, error)
+	DownloadMany(ctx context.Context, entries []devkit.Entry, dir string, force bool) ([]devkit.DownloadResult, error)
+}
+
+// Options injects development data sources. Tests use fakes; the
+// command uses GitHub Packages and the current directory.
+type Options struct {
+	Devkits           devkitService
+	DownloadDir       string
+	ExtensionDir      string
+	LoadExtensions    func(dir string) ([]extension.Status, []string)
+	ScaffoldExtension func(path string) error
+}
+
 type model struct {
 	client   *client.Client
 	interval time.Duration
 	version  string
+	options  Options
 
-	width  int
-	height int
-	tab    Tab
-	sel    [3]int
-	help   bool
-	quit   bool
+	width       int
+	height      int
+	tab         Tab
+	serviceView ServiceView
+	sel         [4]int
+	serviceSel  [3]int
+	help        bool
+	quit        bool
+
+	devkitResult     devkit.Result
+	devkitLoaded     bool
+	devkitLoading    bool
+	devkitErr        error
+	devkitFilter     string
+	devkitFiltering  bool
+	devkitFilterEdit string
+	devkitStatus     string
+	devkitBusy       bool
+	downloads        map[string]devkit.DownloadResult
+
+	extensions       []extension.Status
+	extensionErrors  []string
+	extensionsLoaded bool
+	extensionStatus  string
+	scaffoldTyping   bool
+	scaffoldInput    string
 
 	snapshot render.Snapshot
 	loaded   bool
@@ -99,22 +174,80 @@ type model struct {
 
 // NewModel builds the harness model starting on the given tab.
 func NewModel(c *client.Client, interval time.Duration, version string, start Tab) tea.Model {
+	return NewModelWithOptions(c, interval, version, start, Options{})
+}
+
+// NewModelWithOptions builds the harness with injectable development
+// data sources.
+func NewModelWithOptions(c *client.Client, interval time.Duration, version string, start Tab, options Options) tea.Model {
 	if interval <= 0 {
 		interval = 2 * time.Second
 	}
 	if version == "" {
 		version = "dev"
 	}
+	if options.Devkits == nil {
+		options.Devkits = devkit.NewClient()
+	}
+	if options.DownloadDir == "" {
+		options.DownloadDir = filepath.Join(".aither", "devkits")
+	}
+	if options.ExtensionDir == "" {
+		options.ExtensionDir = "."
+	}
+	if options.LoadExtensions == nil {
+		options.LoadExtensions = scanExtensions
+	}
+	if options.ScaffoldExtension == nil {
+		options.ScaffoldExtension = func(path string) error {
+			_, err := scaffold.WriteWithOptions(path, scaffold.NameFromPath(path), scaffold.DefaultOptions())
+			return err
+		}
+	}
 	m := model{
-		client: c, interval: interval, version: version,
+		client: c, interval: interval, version: version, options: options,
 		width: 110, height: 36, tab: start,
+		downloads: map[string]devkit.DownloadResult{},
 	}
 	m.resetChecks()
 	return m
 }
 
+func scanExtensions(dir string) ([]extension.Status, []string) {
+	paths := []string{dir}
+	matches, _ := filepath.Glob(filepath.Join(dir, "extensions", "*", "manifest.lua"))
+	for _, match := range matches {
+		paths = append(paths, filepath.Dir(match))
+	}
+	seen := map[string]bool{}
+	var statuses []extension.Status
+	var errors []string
+	for _, path := range paths {
+		absolute, err := filepath.Abs(path)
+		if err == nil {
+			path = absolute
+		}
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		status, err := extension.CheckPath(path, extension.CurrentCompatibility)
+		if err != nil {
+			if path != dir && !strings.Contains(err.Error(), "no such file") {
+				errors = append(errors, err.Error())
+			}
+			continue
+		}
+		statuses = append(statuses, status)
+	}
+	sort.Slice(statuses, func(i, j int) bool {
+		return statuses[i].Manifest.Name < statuses[j].Manifest.Name
+	})
+	return statuses, errors
+}
+
 func (m *model) resetChecks() {
-	names := []string{"service reachable", "health", "readiness", "auth", "metrics"}
+	names := []string{"git installed", "git identity", "gh installed", "gh auth", "packages access", "service reachable", "health", "readiness", "auth", "metrics"}
 	m.checks = make([]checkState, len(names))
 	for i, name := range names {
 		m.checks[i] = checkState{name: name, state: "pending", detail: "waiting"}
@@ -146,7 +279,7 @@ func (m *model) startDoctor() tea.Cmd {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		doctor.Run(ctx, c, false, func(check doctor.Check) {
+		doctor.RunAll(ctx, c, false, func(check doctor.Check) {
 			cp := check
 			events <- doctorEventMsg{check: &cp}
 		})
@@ -183,28 +316,119 @@ func waitChat(events chan chatEventMsg) tea.Cmd {
 	return func() tea.Msg { return <-events }
 }
 
-// Init starts polling and the first doctor run.
+func (m *model) loadDevkits() tea.Cmd {
+	if m.devkitLoading {
+		return nil
+	}
+	m.devkitLoading = true
+	service := m.options.Devkits
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		result, err := service.List(ctx, devkit.Filter{State: "all", Limit: 100})
+		return devkitListMsg{result: result, err: err}
+	}
+}
+
+func (m model) loadExtensions() tea.Cmd {
+	load := m.options.LoadExtensions
+	dir := m.options.ExtensionDir
+	return func() tea.Msg {
+		statuses, errors := load(dir)
+		return extensionListMsg{statuses: statuses, errors: errors}
+	}
+}
+
+func (m *model) downloadDevkits(entries []devkit.Entry) tea.Cmd {
+	if m.devkitBusy || len(entries) == 0 {
+		return nil
+	}
+	m.devkitBusy = true
+	m.devkitStatus = fmt.Sprintf("downloading %d devkit(s) with checksum verification ...", len(entries))
+	service := m.options.Devkits
+	dir := m.options.DownloadDir
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		results, err := service.DownloadMany(ctx, entries, dir, false)
+		return devkitDownloadMsg{results: results, err: err}
+	}
+}
+
+// Init starts development data loading, service polling, and doctor.
 func (m model) Init() tea.Cmd {
 	mm := m
-	return tea.Batch(m.fetch(), m.tick(), mm.startDoctor())
+	return tea.Batch(mm.loadDevkits(), m.loadExtensions(), m.fetch(), m.tick(), mm.startDoctor())
+}
+
+func (m model) filteredDevkits() []devkit.Entry {
+	if m.devkitFilter == "" {
+		return m.devkitResult.Entries
+	}
+	query := strings.ToLower(m.devkitFilter)
+	var out []devkit.Entry
+	for _, entry := range m.devkitResult.Entries {
+		haystack := strings.ToLower(fmt.Sprintf("%d %s %s %s %s %s",
+			entry.PRNumber, entry.ID, entry.Version, entry.Author, entry.PRTitle, entry.Commit))
+		if strings.Contains(haystack, query) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func (m model) serviceChecks() []checkState {
+	var out []checkState
+	for _, check := range m.checks {
+		switch check.name {
+		case "service reachable", "health", "readiness", "auth", "metrics":
+			out = append(out, check)
+		}
+	}
+	return out
 }
 
 func (m model) listLen() int {
 	switch m.tab {
-	case TabOverview:
+	case TabDevkits:
+		if n := len(m.filteredDevkits()); n > 0 {
+			return n
+		}
+		return 1
+	case TabExtensions:
+		if n := len(m.extensions); n > 0 {
+			return n
+		}
+		return 1
+	case TabDoctor:
 		return len(m.checks)
-	case TabMetrics:
-		if m.snapshot.Metrics == nil || len(m.snapshot.Metrics.Requests) == 0 {
+	case TabService:
+		switch m.serviceView {
+		case ServiceOverview:
+			return len(m.serviceChecks())
+		case ServiceMetrics:
+			if m.snapshot.Metrics == nil || len(m.snapshot.Metrics.Requests) == 0 {
+				return 1
+			}
+			return len(m.snapshot.Metrics.Requests)
+		default:
 			return 1
 		}
-		return len(m.snapshot.Metrics.Requests)
-	default:
-		return 1
 	}
+	return 1
 }
 
 func (m *model) clampSel() {
 	n := m.listLen()
+	if m.tab == TabService {
+		if m.serviceSel[m.serviceView] >= n {
+			m.serviceSel[m.serviceView] = n - 1
+		}
+		if m.serviceSel[m.serviceView] < 0 {
+			m.serviceSel[m.serviceView] = 0
+		}
+		return
+	}
 	if m.sel[m.tab] >= n {
 		m.sel[m.tab] = n - 1
 	}
@@ -230,6 +454,40 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clampSel()
 		return m, nil
+	case devkitListMsg:
+		m.devkitLoading = false
+		m.devkitLoaded = true
+		m.devkitErr = msg.err
+		if msg.err == nil {
+			m.devkitResult = msg.result
+			m.devkitStatus = fmt.Sprintf("%d published devkit version(s)", len(msg.result.Entries))
+		}
+		m.clampSel()
+		return m, nil
+	case devkitDownloadMsg:
+		m.devkitBusy = false
+		for _, result := range msg.results {
+			m.downloads[result.Entry.ID+"@"+result.Entry.Version] = result
+		}
+		if msg.err != nil {
+			m.devkitStatus = "download failed: " + msg.err.Error()
+		} else {
+			m.devkitStatus = fmt.Sprintf("downloaded %d devkit(s), checksum verified", len(msg.results))
+		}
+		return m, nil
+	case extensionListMsg:
+		m.extensions = msg.statuses
+		m.extensionErrors = msg.errors
+		m.extensionsLoaded = true
+		m.clampSel()
+		return m, nil
+	case extensionScaffoldMsg:
+		if msg.err != nil {
+			m.extensionStatus = "scaffold failed: " + msg.err.Error()
+			return m, nil
+		}
+		m.extensionStatus = "created extension scaffold in " + msg.path
+		return m, m.loadExtensions()
 	case doctorEventMsg:
 		if msg.done {
 			m.doctorRun = false
@@ -279,6 +537,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func typeInto(value string, msg tea.KeyMsg) (string, bool) {
+	key := msg.String()
+	switch key {
+	case "backspace":
+		runes := []rune(value)
+		if len(runes) > 0 {
+			value = string(runes[:len(runes)-1])
+		}
+		return value, true
+	case "ctrl+u":
+		return "", true
+	default:
+		if msg.Type == tea.KeyRunes || key == "space" {
+			value += string(msg.Runes)
+			if key == "space" && len(msg.Runes) == 0 {
+				value += " "
+			}
+			return value, true
+		}
+	}
+	return value, false
+}
+
 func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "ctrl+c" {
@@ -291,12 +572,44 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	// Chat tab has two modes. Navigation is the default on entering the
-	// tab, so tab, shift+tab, arrows and 1-3 always switch tabs and q
-	// quits; enter or i starts typing. While typing, keys go to the
-	// prompt, enter sends and esc returns to navigation without leaving
-	// the tab. Tab is never inserted into the prompt.
-	if m.tab == TabChat && m.chatTyping {
+	if m.tab == TabDevkits && m.devkitFiltering {
+		switch key {
+		case "esc":
+			m.devkitFiltering = false
+		case "enter":
+			m.devkitFilter = strings.TrimSpace(m.devkitFilterEdit)
+			m.devkitFiltering = false
+			m.sel[TabDevkits] = 0
+			m.clampSel()
+		default:
+			m.devkitFilterEdit, _ = typeInto(m.devkitFilterEdit, msg)
+		}
+		return m, nil
+	}
+	if m.tab == TabExtensions && m.scaffoldTyping {
+		switch key {
+		case "esc":
+			m.scaffoldTyping = false
+		case "enter":
+			path := strings.TrimSpace(m.scaffoldInput)
+			if path == "" {
+				return m, nil
+			}
+			m.scaffoldTyping = false
+			m.scaffoldInput = ""
+			scaffoldExtension := m.options.ScaffoldExtension
+			return m, func() tea.Msg {
+				return extensionScaffoldMsg{path: path, err: scaffoldExtension(path)}
+			}
+		default:
+			m.scaffoldInput, _ = typeInto(m.scaffoldInput, msg)
+		}
+		return m, nil
+	}
+	// Service chat has two modes. Navigation is the default, so tab,
+	// arrows, and 1-4 always move between main tabs. Enter or i starts
+	// typing; enter sends and esc returns to navigation.
+	if m.tab == TabService && m.serviceView == ServiceChat && m.chatTyping {
 		switch key {
 		case "esc":
 			m.chatTyping = false
@@ -310,26 +623,12 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.chatInput = ""
 			return m, m.startChat(prompt)
-		case "backspace":
-			runes := []rune(m.chatInput)
-			if len(runes) > 0 {
-				m.chatInput = string(runes[:len(runes)-1])
-			}
-			return m, nil
-		case "ctrl+u":
-			m.chatInput = ""
-			return m, nil
 		default:
-			if msg.Type == tea.KeyRunes || key == "space" {
-				m.chatInput += string(msg.Runes)
-				if key == "space" && len(msg.Runes) == 0 {
-					m.chatInput += " "
-				}
-			}
+			m.chatInput, _ = typeInto(m.chatInput, msg)
 			return m, nil
 		}
 	}
-	if m.tab == TabChat && (key == "enter" || key == "i") {
+	if m.tab == TabService && m.serviceView == ServiceChat && (key == "enter" || key == "i") {
 		m.chatTyping = true
 		return m, nil
 	}
@@ -346,19 +645,74 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.tab = Tab((int(m.tab) + len(tabNames) - 1) % len(tabNames))
 		m.clampSel()
 	case "up", "k":
-		m.sel[m.tab]--
+		if m.tab == TabService {
+			m.serviceSel[m.serviceView]--
+		} else {
+			m.sel[m.tab]--
+		}
 		m.clampSel()
 	case "down", "j":
-		m.sel[m.tab]++
+		if m.tab == TabService {
+			m.serviceSel[m.serviceView]++
+		} else {
+			m.sel[m.tab]++
+		}
 		m.clampSel()
-	case "1", "2", "3":
+	case "1", "2", "3", "4":
 		m.tab = Tab(key[0] - '1')
 		m.clampSel()
-	case "r":
-		if m.tab == TabOverview {
-			return m, tea.Batch(m.fetch(), m.startDoctor())
+	case "o", "m", "c":
+		if m.tab == TabService {
+			m.serviceView = map[string]ServiceView{
+				"o": ServiceOverview, "m": ServiceMetrics, "c": ServiceChat,
+			}[key]
+			m.clampSel()
 		}
-		return m, m.fetch()
+	case "/":
+		if m.tab == TabDevkits {
+			m.devkitFiltering = true
+			m.devkitFilterEdit = m.devkitFilter
+		}
+	case "d", "enter":
+		if m.tab == TabDevkits {
+			entries := m.filteredDevkits()
+			if len(entries) > 0 {
+				return m, m.downloadDevkits([]devkit.Entry{entries[m.sel[TabDevkits]]})
+			}
+		}
+	case "a":
+		if m.tab == TabDevkits {
+			entries := m.filteredDevkits()
+			if len(entries) > 0 {
+				selected := entries[m.sel[TabDevkits]]
+				var all []devkit.Entry
+				for _, entry := range m.devkitResult.Entries {
+					if entry.PRNumber == selected.PRNumber && entry.Version == selected.Version {
+						all = append(all, entry)
+					}
+				}
+				return m, m.downloadDevkits(all)
+			}
+		}
+	case "n":
+		if m.tab == TabExtensions {
+			m.scaffoldTyping = true
+			m.scaffoldInput = ""
+		}
+	case "r":
+		switch m.tab {
+		case TabDevkits:
+			return m, m.loadDevkits()
+		case TabExtensions:
+			return m, m.loadExtensions()
+		case TabDoctor:
+			return m, tea.Batch(m.fetch(), m.startDoctor())
+		case TabService:
+			if m.serviceView == ServiceOverview {
+				return m, tea.Batch(m.fetch(), m.startDoctor())
+			}
+			return m, m.fetch()
+		}
 	}
 	return m, nil
 }
@@ -523,9 +877,8 @@ func (m model) View() string {
 	if m.loaded {
 		updated = m.snapshot.FetchedAt.Format("15:04:05")
 	}
-	b.WriteString(render.Muted("service observability · health · readiness · metrics · chat") + "\n")
-	context := fmt.Sprintf("%s · %s · updated %s", m.client.BaseURL(), state, updated)
-	score := "⌁ " + m.pingLabel()
+	b.WriteString(render.Muted("development CLI · devkits · extensions · service · doctor") + "\n")
+	context, score := m.headerContext(state, updated)
 	gap := w - lipgloss.Width(context) - lipgloss.Width(score)
 	if gap < 2 {
 		gap = 2
@@ -559,6 +912,21 @@ func (m model) View() string {
 	return b.String()
 }
 
+func (m model) headerContext(state, updated string) (string, string) {
+	switch m.tab {
+	case TabDevkits:
+		return "github.com/watashi-00/Aither · GitHub Packages", "unmerged PR code"
+	case TabExtensions:
+		return m.options.ExtensionDir + " · manifest compatibility " +
+			fmt.Sprint(extension.CurrentCompatibility), "deprecated still loads"
+	case TabDoctor:
+		return "git · gh · service prerequisites", "r rerun"
+	default:
+		return fmt.Sprintf("%s · %s · updated %s", m.client.BaseURL(), state, updated),
+			"⌁ " + m.pingLabel()
+	}
+}
+
 func (m model) tabsLine() string {
 	parts := make([]string, len(tabNames))
 	for i, name := range tabNames {
@@ -576,14 +944,30 @@ func (m model) tabsLine() string {
 
 func (m model) footer() string {
 	keys := "↑↓ move · tab next · r refresh · ? help · q quit"
-	if m.tab == TabOverview {
-		keys = "↑↓ move · tab next · r rerun checks · ? help · q quit"
-	}
-	if m.tab == TabChat {
-		if m.chatTyping {
-			keys = "enter send · esc navigate · ctrl+c quit"
+	switch m.tab {
+	case TabDevkits:
+		if m.devkitFiltering {
+			keys = "type filter · enter apply · esc cancel"
 		} else {
-			keys = "enter type · tab next · ? help · q quit"
+			keys = "↑↓ move · / filter · d download · a download all · r refresh · q quit"
+		}
+	case TabExtensions:
+		if m.scaffoldTyping {
+			keys = "type path · enter create · esc cancel"
+		} else {
+			keys = "↑↓ move · n scaffold · r refresh · tab next · q quit"
+		}
+	case TabDoctor:
+		keys = "↑↓ move · r rerun checks · tab next · ? help · q quit"
+	case TabService:
+		if m.serviceView == ServiceChat {
+			if m.chatTyping {
+				keys = "enter send · esc navigate · ctrl+c quit"
+			} else {
+				keys = "o overview · m metrics · c chat · enter type · tab next · q quit"
+			}
+		} else {
+			keys = "o overview · m metrics · c chat · r refresh · tab next · q quit"
 		}
 	}
 	right := "aither " + m.version
@@ -595,17 +979,21 @@ func (m model) footer() string {
 }
 
 func (m model) helpText(width int) string {
-	return wrap(`The harness observes a running Aither service. It never sends
-configuration or admin requests.
+	return wrap(`The development harness groups pull request devkits, extensions,
+service observation, and environment checks.
 
-Tabs: 1 Overview · 2 Metrics · 3 Chat
+Tabs: 1 Devkits · 2 Extensions · 3 Service · 4 Doctor
 Move: up/down arrows or j/k · Switch tab: tab, shift+tab, left/right, h/l
-Overview: r reruns the checks · Metrics: r refreshes now
-Chat: enter or i types a prompt, enter sends, esc navigates, tab switches tab
-Quit: q (ctrl+c anywhere) · Help: ? toggles this overlay
-
-Offline is a state, not an exit: start the service and the harness
-reconnects on its own polling cycle.`, width)
+Devkits: / filters by pull request, version, author, title, or commit.
+d downloads the selected devkit and a downloads every devkit published
+for the same pull request version. Checksums and embedded metadata are
+verified before installation. Pull request devkits are unmerged code.
+Extensions: n scaffolds a new extension. Deprecated compatibility
+still loads; it is a warning, not a failure.
+Service: o Overview · m Metrics · c Chat. Chat enter or i types,
+enter sends, esc navigates.
+Doctor: r reruns git, gh, Packages access, and service checks.
+Quit: q (ctrl+c anywhere) · Help: ? toggles this overlay`, width)
 }
 
 func (m model) listPane(items []item, sel, width int) string {
@@ -626,21 +1014,236 @@ func (m model) listPane(items []item, sel, width int) string {
 
 func (m model) panes(leftW, rightW, rows int) (string, string, string, string) {
 	switch m.tab {
-	case TabMetrics:
-		return m.metricsPanes(leftW, rightW, rows)
-	case TabChat:
-		return m.chatPanes(leftW, rightW, rows)
-	default:
+	case TabDevkits:
+		return m.devkitPanes(leftW, rightW, rows)
+	case TabExtensions:
+		return m.extensionPanes(leftW, rightW, rows)
+	case TabDoctor:
 		items := make([]item, len(m.checks))
 		for i, c := range m.checks {
 			items[i] = item{name: c.name, state: c.state, detail: c.detail, hint: c.hint}
 		}
-		sel := m.sel[TabOverview]
+		sel := m.sel[TabDoctor]
 		if sel >= len(items) {
 			sel = len(items) - 1
 		}
-		return "checks", m.listPane(items, sel, leftW), "overview", m.overviewDetail(items[sel], rightW)
+		return "checks", m.listPane(items, sel, leftW), "doctor", m.doctorDetail(items[sel], rightW)
+	case TabService:
+		switch m.serviceView {
+		case ServiceMetrics:
+			return m.metricsPanes(leftW, rightW, rows)
+		case ServiceChat:
+			return m.chatPanes(leftW, rightW, rows)
+		default:
+			checks := m.serviceChecks()
+			items := make([]item, len(checks))
+			for i, c := range checks {
+				items[i] = item{name: c.name, state: c.state, detail: c.detail, hint: c.hint}
+			}
+			sel := m.serviceSel[ServiceOverview]
+			if sel >= len(items) {
+				sel = len(items) - 1
+			}
+			return "service checks", m.listPane(items, sel, leftW),
+				"service overview", m.overviewDetail(items[sel], rightW)
+		}
 	}
+	return "", "", "", ""
+}
+
+func (m model) devkitPanes(leftW, rightW, rows int) (string, string, string, string) {
+	entries := m.filteredDevkits()
+	if len(entries) == 0 {
+		state := "running"
+		detail := "loading pull requests and GitHub Packages ..."
+		hint := ""
+		if m.devkitErr != nil {
+			state = "fail"
+			detail = m.devkitErr.Error()
+			hint = "configure gh with read:packages, then press r"
+		} else if m.devkitLoaded {
+			state = "warn"
+			detail = "no pull request devkits match"
+			hint = "clear the filter with / or wait for the publisher workflow"
+		}
+		items := []item{{name: "devkits", state: state, detail: detail, hint: hint}}
+		return "pull request devkits", m.listPane(items, 0, leftW),
+			"devkit detail", m.devkitEmptyDetail(items[0], rightW)
+	}
+	items := make([]item, len(entries))
+	for i, entry := range entries {
+		state := "pass"
+		if !entry.Current {
+			state = "warn"
+		}
+		items[i] = item{
+			name:   fmt.Sprintf("#%d %s", entry.PRNumber, entry.ID),
+			state:  state,
+			detail: entry.Version,
+		}
+	}
+	sel := m.sel[TabDevkits]
+	if sel >= len(entries) {
+		sel = len(entries) - 1
+	}
+	return "pull request devkits", m.listPane(items, sel, leftW),
+		"devkit detail", m.devkitDetail(entries[sel], rightW)
+}
+
+func (m model) devkitEmptyDetail(it item, width int) string {
+	var b strings.Builder
+	b.WriteString(m.itemDetail(it, width))
+	if m.devkitFilter != "" {
+		b.WriteString("\nfilter: " + m.devkitFilter + "\n")
+	}
+	for _, warning := range m.devkitResult.Warnings {
+		b.WriteString("\n" + render.Warn("warning: ") + wrap(warning, width-9) + "\n")
+	}
+	if m.devkitStatus != "" {
+		b.WriteString("\n" + wrap(m.devkitStatus, width) + "\n")
+	}
+	return b.String()
+}
+
+func (m model) devkitDetail(entry devkit.Entry, width int) string {
+	var b strings.Builder
+	b.WriteString(render.Warn("unmerged pull request code") + "\n\n")
+	b.WriteString(render.Bold(fmt.Sprintf("PR #%d · %s", entry.PRNumber, entry.ID)) + "\n")
+	if entry.PRTitle != "" {
+		b.WriteString(wrap(entry.PRTitle, width) + "\n")
+	}
+	b.WriteString(fmt.Sprintf("\nauthor      %s\n", entry.Author))
+	b.WriteString(fmt.Sprintf("state       %s\n", entry.PRState))
+	b.WriteString(fmt.Sprintf("version     %s\n", entry.Version))
+	b.WriteString(fmt.Sprintf("commit      %s\n", entry.Commit))
+	if entry.HeadCommit != "" {
+		b.WriteString(fmt.Sprintf("head        %s\n", entry.HeadCommit))
+	}
+	b.WriteString(fmt.Sprintf("current     %v\n", entry.Current))
+	b.WriteString(fmt.Sprintf("package     %s\n", entry.PackageName))
+	if entry.Integrity != "" {
+		b.WriteString("integrity   " + truncate(entry.Integrity, width-12) + "\n")
+	}
+	if download, ok := m.downloads[entry.ID+"@"+entry.Version]; ok {
+		b.WriteString("\ndownloaded  " + wrap(download.Path, width-12) + "\n")
+		b.WriteString("sha256      " + truncate(download.ChecksumSHA256, width-12) + "\n")
+	}
+	if m.devkitFiltering {
+		b.WriteString("\nfilter › " + m.devkitFilterEdit + "▌\n")
+	} else if m.devkitFilter != "" {
+		b.WriteString("\nfilter: " + m.devkitFilter + "\n")
+	}
+	if m.devkitStatus != "" {
+		b.WriteString("\n" + wrap(m.devkitStatus, width) + "\n")
+	}
+	for _, warning := range m.devkitResult.Warnings {
+		b.WriteString("\n" + render.Warn("warning: ") + wrap(warning, width-9) + "\n")
+	}
+	b.WriteString("\n" + render.Muted("d download selected · a download all for this version"))
+	return b.String()
+}
+
+func (m model) extensionPanes(leftW, rightW, rows int) (string, string, string, string) {
+	if len(m.extensions) == 0 {
+		state := "warn"
+		detail := "no extension manifest found in this directory or extensions/"
+		if !m.extensionsLoaded {
+			state = "running"
+			detail = "scanning extension manifests ..."
+		}
+		items := []item{{name: "extensions", state: state, detail: detail,
+			hint: "press n to scaffold one"}}
+		return "extensions", m.listPane(items, 0, leftW),
+			"extension detail", m.extensionEmptyDetail(items[0], rightW)
+	}
+	items := make([]item, len(m.extensions))
+	for i, status := range m.extensions {
+		state := "pass"
+		if status.Deprecated {
+			state = "warn"
+		}
+		if !status.Supported {
+			state = "fail"
+		}
+		items[i] = item{name: status.Manifest.Name, state: state, detail: status.Manifest.Version}
+	}
+	sel := m.sel[TabExtensions]
+	if sel >= len(m.extensions) {
+		sel = len(m.extensions) - 1
+	}
+	return "extensions", m.listPane(items, sel, leftW),
+		"extension detail", m.extensionDetail(m.extensions[sel], rightW)
+}
+
+func (m model) extensionEmptyDetail(it item, width int) string {
+	var b strings.Builder
+	b.WriteString(m.itemDetail(it, width))
+	b.WriteString("\n" + wrap("Manifests declare the extension version, the Aither version it was created or updated against, and the compatibility contract.", width) + "\n")
+	if m.scaffoldTyping {
+		b.WriteString("\npath › " + m.scaffoldInput + "▌\n")
+	}
+	if m.extensionStatus != "" {
+		b.WriteString("\n" + wrap(m.extensionStatus, width) + "\n")
+	}
+	for _, err := range m.extensionErrors {
+		b.WriteString("\n" + render.Fail("error: ") + wrap(err, width-7) + "\n")
+	}
+	return b.String()
+}
+
+func (m model) extensionDetail(status extension.Status, width int) string {
+	state := "current"
+	if status.Deprecated {
+		state = "deprecated, still supported"
+	}
+	if !status.Supported {
+		state = "unsupported"
+	}
+	var b strings.Builder
+	b.WriteString(render.Bold(status.Manifest.Name) + "\n\n")
+	b.WriteString(fmt.Sprintf("extension version   %s\n", status.Manifest.Version))
+	b.WriteString(fmt.Sprintf("Aither version      %s\n", status.Manifest.AitherVersion))
+	b.WriteString(fmt.Sprintf("compatibility       %d\n", status.Manifest.Compatibility))
+	b.WriteString(fmt.Sprintf("runtime contract    %d\n", status.RuntimeCompatibility))
+	b.WriteString(fmt.Sprintf("state               %s\n", state))
+	b.WriteString(fmt.Sprintf("entrypoint          %s\n", status.Manifest.Entrypoint))
+	b.WriteString("path                " + wrap(status.Manifest.Path, width-20) + "\n")
+	for _, warning := range status.Warnings {
+		b.WriteString("\n" + render.Warn("warning: ") + wrap(warning, width-9) + "\n")
+	}
+	if m.scaffoldTyping {
+		b.WriteString("\npath › " + m.scaffoldInput + "▌\n")
+	}
+	if m.extensionStatus != "" {
+		b.WriteString("\n" + wrap(m.extensionStatus, width) + "\n")
+	}
+	b.WriteString("\n" + render.Muted("n scaffold · r rescan"))
+	return b.String()
+}
+
+func (m model) doctorDetail(sel item, width int) string {
+	pass, warn, fail := 0, 0, 0
+	for _, check := range m.checks {
+		switch check.state {
+		case "pass":
+			pass++
+		case "warn":
+			warn++
+		case "fail":
+			fail++
+		}
+	}
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("%d pass · %d warn · %d fail\n\n", pass, warn, fail))
+	b.WriteString(wrap("Git and gh are declared development prerequisites. Packages access warns when the active gh token lacks read:packages.", width) + "\n\n")
+	b.WriteString(render.Muted("SELECTED") + "\n")
+	b.WriteString(m.itemDetail(sel, width))
+	if m.doctorRun {
+		b.WriteString("\n" + render.AmberText("running checks ...") + "\n")
+	} else if m.doctorDone {
+		b.WriteString("\n" + render.Muted("press r to rerun") + "\n")
+	}
+	return b.String()
 }
 
 func (m model) itemDetail(it item, width int) string {
@@ -813,7 +1416,7 @@ func (m model) metricsPanes(leftW, rightW, rows int) (string, string, string, st
 		items = []item{{name: "no requests recorded", state: "skip",
 			detail: "the service has not recorded any request yet"}}
 	}
-	sel := m.sel[TabMetrics]
+	sel := m.serviceSel[ServiceMetrics]
 	if sel >= len(items) {
 		sel = len(items) - 1
 	}

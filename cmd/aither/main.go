@@ -1,7 +1,6 @@
-// Command aither observes a running Aither service: health, readiness,
-// metrics, and chat streams. It is read-only by design; configuration
-// and admin operations are a future step after the admin auth design
-// in watashi-00/Aither#206.
+// Command aither is the Aither development CLI: pull request devkits,
+// extensions, service observation, and doctor checks. Service
+// observation is read-only; local actions are explicit.
 package main
 
 import (
@@ -37,29 +36,21 @@ func rootCmd() *cobra.Command {
 	cfg := &config.Config{URL: config.DefaultURL, Token: config.TokenFromEnv()}
 	root := &cobra.Command{
 		Use:   "aither",
-		Short: "Observe a running Aither service",
-		Long: "aither connects to a running Aither service and shows its state: " +
-			"health, readiness, operation metrics, and chat streams.\n\n" +
-			"The CLI is read-only. It never sends configuration or admin " +
-			"requests; that surface is a future step after the admin auth " +
-			"design in watashi-00/Aither#206.",
+		Short: "Aither development CLI",
+		Long: "aither is the development CLI for Aither: pull request " +
+			"devkits from GitHub Packages, extension scaffolding and " +
+			"compatibility checks, service observation, and doctor " +
+			"checks for git, gh, and the service.\n\n" +
+			"With no subcommand it opens on Devkits. Commands mirror " +
+			"the tabs: devkit, extension, status, and doctor.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// No subcommand opens the harness, uplink style. Offline
-			// is a state inside the TUI, not an exit.
 			if cfg.JSON || cfg.Plain {
-				ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
-				defer cancel()
-				snapshot := tui.FetchSnapshot(ctx, newClient(cfg))
-				if cfg.JSON {
-					return printJSON(snapshot)
-				}
-				fmt.Print(render.SnapshotText(snapshot))
-				return nil
+				return runDevkitList(cmd, cfg, devkitFilterDefault())
 			}
-			return tui.Run(newClient(cfg), 2*time.Second, version, tui.TabOverview)
+			return tui.Run(newClient(cfg), 2*time.Second, version, tui.TabDevkits)
 		},
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			render.SetColorEnabled(!cfg.NoColor && !cfg.JSON)
@@ -87,12 +78,15 @@ func printJSON(value any) error {
 }
 
 func doctorCmd(cfg *config.Config) *cobra.Command {
-	var deep bool
+	var deep, openTUI bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check git, gh, service, providers, auth, and metrics",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if openTUI {
+				return tui.Run(newClient(cfg), 2*time.Second, version, tui.TabDoctor)
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 			defer cancel()
 			if !cfg.JSON {
@@ -121,6 +115,7 @@ func doctorCmd(cfg *config.Config) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&deep, "deep", false, "also run a minimal chat round trip")
+	cmd.Flags().BoolVar(&openTUI, "tui", false, "open the Doctor tab")
 	return cmd
 }
 
@@ -128,7 +123,7 @@ func statusCmd(cfg *config.Config) *cobra.Command {
 	var interval time.Duration
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Live dashboard of service health and metrics",
+		Short: "Open Service with Overview, Metrics, and Chat",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient(cfg)
@@ -145,7 +140,7 @@ func statusCmd(cfg *config.Config) *cobra.Command {
 				}
 				return nil
 			}
-			return tui.Run(c, interval, version, tui.TabOverview)
+			return tui.Run(c, interval, version, tui.TabService)
 		},
 	}
 	cmd.Flags().DurationVar(&interval, "interval", 2*time.Second, "dashboard polling interval")
@@ -213,6 +208,10 @@ func extensionCmd(cfg *config.Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "extension",
 		Short: "Scaffold and check Aither extensions",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return tui.Run(newClient(cfg), 2*time.Second, version, tui.TabExtensions)
+		},
 	}
 	options := scaffold.DefaultOptions()
 	var name string
