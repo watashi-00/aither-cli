@@ -219,7 +219,11 @@ func packageMatches(catalog CatalogEntry, pkg githubPackage) bool {
 		return false
 	}
 	if catalog.PackageType == "npm" {
-		return pkg.Name == catalog.PackageName
+		// The packages API names npm packages without the scope:
+		// @watashi-00/aither-devkit-js-linux-x64 lists as
+		// aither-devkit-js-linux-x64. Accept both shapes.
+		return pkg.Name == catalog.PackageName ||
+			"@"+DefaultOwner+"/"+pkg.Name == catalog.PackageName
 	}
 	// The Maven registry names packages from group and artifact. Accept
 	// both separators GitHub has used and keep the returned name for
