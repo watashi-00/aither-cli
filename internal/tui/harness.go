@@ -742,6 +742,7 @@ type item struct {
 	state  string
 	detail string
 	hint   string
+	meta   string // right-aligned list column, real state only
 }
 
 func (m model) overviewItems() []item {
@@ -806,7 +807,7 @@ func mark(state string) string {
 	case "fail":
 		return render.Fail("✗")
 	case "running":
-		return render.AmberText("◆")
+		return render.AccentText("◆")
 	default:
 		return render.Muted("·")
 	}
@@ -865,11 +866,11 @@ func (m model) View() string {
 	bannerH := 0
 	if h >= 26 && w >= 56 {
 		for _, line := range bannerLines {
-			b.WriteString(render.AmberText(line) + "\n")
+			b.WriteString(render.AccentText(line) + "\n")
 		}
 		bannerH = len(bannerLines)
 	} else {
-		b.WriteString(render.AmberText("AITHER") + "\n")
+		b.WriteString(render.AccentText("AITHER") + "\n")
 		bannerH = 1
 	}
 	state := render.Fail("offline")
@@ -882,16 +883,20 @@ func (m model) View() string {
 	if m.loaded {
 		updated = m.snapshot.FetchedAt.Format("15:04:05")
 	}
-	b.WriteString(render.Muted("development CLI · devkits · extensions · service · doctor") + "\n")
-	context, score := m.headerContext(state, updated)
-	gap := w - lipgloss.Width(context) - lipgloss.Width(score)
+	_, scoreText := m.headerContext(state, updated)
+	subtitle := render.Muted(truncate(
+		"development CLI · devkits · extensions · service · doctor",
+		w-lipgloss.Width(scoreText)-2))
+	score := render.AccentText(scoreText)
+	gap := w - lipgloss.Width(subtitle) - lipgloss.Width(score)
 	if gap < 2 {
 		gap = 2
 	}
-	b.WriteString(context + strings.Repeat(" ", gap) + render.AmberText(score) + "\n")
-	b.WriteString(m.tabsLine() + "\n")
+	b.WriteString(subtitle + strings.Repeat(" ", gap) + score + "\n")
+	tabs := m.tabsBar(w, state, updated)
+	b.WriteString(tabs + "\n")
 
-	panelH := h - bannerH - 6
+	panelH := h - bannerH - 3 - strings.Count(tabs, "\n")
 	if panelH < 6 {
 		panelH = 6
 	}
@@ -932,19 +937,75 @@ func (m model) headerContext(state, updated string) (string, string) {
 	}
 }
 
-func (m model) tabsLine() string {
+var tabIcons = []string{"▦", "✦", "⌁", "✚"}
+
+// tabBadge is the real count behind a tab, or empty when nothing is
+// loaded yet. Counts come from loaded state only, never estimates.
+func (m model) tabBadge(tab Tab) string {
+	switch tab {
+	case TabDevkits:
+		if m.devkitLoaded && len(m.devkitResult.Entries) > 0 {
+			return fmt.Sprint(len(m.devkitResult.Entries))
+		}
+	case TabExtensions:
+		if m.extensionsLoaded && len(m.extensions) > 0 {
+			return fmt.Sprint(len(m.extensions))
+		}
+	case TabDoctor:
+		if m.doctorDone {
+			pass := 0
+			for _, check := range m.checks {
+				if check.state == "pass" {
+					pass++
+				}
+			}
+			return fmt.Sprintf("%d/%d", pass, len(m.checks))
+		}
+	}
+	return ""
+}
+
+// tabsBar is the rounded navigation bar: icon tabs with count
+// badges on the left, the current context chip on the right. On
+// short terminals it collapses to one line so panels keep room.
+func (m model) tabsBar(w int, state, updated string) string {
 	parts := make([]string, len(tabNames))
 	for i, name := range tabNames {
-		label := fmt.Sprintf(" %d %s ", i+1, name)
+		label := fmt.Sprintf(" %s %d %s ", tabIcons[i], i+1, name)
+		if badge := m.tabBadge(Tab(i)); badge != "" {
+			label += badge + " "
+		}
 		if Tab(i) == m.tab {
 			parts[i] = lipgloss.NewStyle().Bold(true).
-				Foreground(lipgloss.Color("#121212")).
-				Background(lipgloss.Color(render.Amber)).Render(label)
+				Foreground(lipgloss.Color(render.Accent)).
+				Background(lipgloss.Color(render.AccentTint)).Render(label)
 		} else {
 			parts[i] = render.Muted(label)
 		}
 	}
-	return strings.Join(parts, " ")
+	line := strings.Join(parts, " ")
+	context, _ := m.headerContext(state, updated)
+	chipMax := w - 4 - lipgloss.Width(line) - 4
+	if chipMax < 8 {
+		return line
+	}
+	chip := render.Muted(" " + truncate(context, chipMax) + " ")
+	gap := w - 4 - lipgloss.Width(line) - lipgloss.Width(chip)
+	if gap < 2 {
+		return line
+	}
+	line += strings.Repeat(" ", gap) + chip
+	if m.height < 24 {
+		return line
+	}
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(render.Border)).
+		Background(lipgloss.Color(render.Surface)).
+		Padding(0, 1).
+		Width(w - 2).
+		MaxWidth(w).
+		Render(render.SurfaceFill(line))
 }
 
 func (m model) footer() string {
@@ -975,12 +1036,24 @@ func (m model) footer() string {
 			keys = "o overview · m metrics · c chat · r refresh · tab next · q quit"
 		}
 	}
+	status := render.Fail("●") + " " + render.Muted("service offline")
+	if m.online() {
+		label := "service online · " + m.pingLabel()
+		if m.width < 90 {
+			label = "online"
+		}
+		status = render.Pass("●") + " " + render.Muted(label)
+	} else if !m.loaded {
+		status = render.Warn("●") + " " + render.Muted("service connecting")
+	}
 	right := "aither " + m.version
-	gap := m.width - lipgloss.Width(keys) - lipgloss.Width(right)
+	keys = truncate(keys, m.width-lipgloss.Width(status)-lipgloss.Width(right)-6)
+	gap := m.width - lipgloss.Width(status) - lipgloss.Width(keys) - lipgloss.Width(right) - 4
 	if gap < 2 {
 		gap = 2
 	}
-	return render.Muted(keys) + strings.Repeat(" ", gap) + render.Muted(right)
+	return status + "  " + render.Muted(keys) +
+		strings.Repeat(" ", gap) + render.Muted(right)
 }
 
 func (m model) helpText(width int) string {
@@ -1001,16 +1074,59 @@ Doctor: r reruns git, gh, Packages access, and service checks.
 Quit: q (ctrl+c anywhere) · Help: ? toggles this overlay`, width)
 }
 
-func (m model) listPane(items []item, sel, width int) string {
+// listPane renders dense rows: status mark, name, and a
+// right-aligned meta column. The selected row carries the flat
+// purple tint across the full width, and the list windows around
+// the selection so it never scrolls out of the panel.
+func (m model) listPane(items []item, sel, width, rows int) string {
+	if rows < 1 {
+		rows = len(items)
+	}
+	start := 0
+	if sel >= rows {
+		start = sel - rows + 1
+	}
+	if start+rows > len(items) {
+		start = len(items) - rows
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := start + rows
+	if end > len(items) {
+		end = len(items)
+	}
 	var lines []string
-	for i, it := range items {
-		name := truncate(it.name, width-6)
-		line := fmt.Sprintf("%s %s", mark(it.state), name)
+	for i := start; i < end; i++ {
+		it := items[i]
+		meta := it.meta
+		// One column is reserved for the selection bar prefix.
+		rowW := width - 1
+		nameW := rowW - 4
+		if meta != "" {
+			nameW -= lipgloss.Width(meta) + 1
+		}
+		name := truncate(it.name, nameW)
+		line := mark(it.state) + " " + name
+		if meta != "" {
+			gap := rowW - lipgloss.Width(line) - lipgloss.Width(meta)
+			if gap < 1 {
+				gap = 1
+			}
+			line += strings.Repeat(" ", gap) + render.Muted(meta)
+		}
 		if i == sel {
+			pad := rowW - lipgloss.Width(line)
+			if pad < 0 {
+				pad = 0
+			}
 			line = lipgloss.NewStyle().Bold(true).
-				Foreground(lipgloss.Color(render.Amber)).Render("▸ ") + line
+				Foreground(lipgloss.Color(render.Text)).
+				Background(lipgloss.Color(render.AccentTint)).
+				Render(render.FillAfterReset(line+strings.Repeat(" ", pad), render.AccentTint))
+			line = render.AccentText("▌") + line
 		} else {
-			line = "  " + line
+			line = " " + line
 		}
 		lines = append(lines, line)
 	}
@@ -1026,13 +1142,13 @@ func (m model) panes(leftW, rightW, rows int) (string, string, string, string) {
 	case TabDoctor:
 		items := make([]item, len(m.checks))
 		for i, c := range m.checks {
-			items[i] = item{name: c.name, state: c.state, detail: c.detail, hint: c.hint}
+			items[i] = item{name: c.name, state: c.state, detail: c.detail, hint: c.hint, meta: c.state}
 		}
 		sel := m.sel[TabDoctor]
 		if sel >= len(items) {
 			sel = len(items) - 1
 		}
-		return "checks", m.listPane(items, sel, leftW), "doctor", m.doctorDetail(items[sel], rightW)
+		return "checks", m.listPane(items, sel, leftW, rows), "doctor", m.doctorDetail(items[sel], rightW)
 	case TabService:
 		switch m.serviceView {
 		case ServiceMetrics:
@@ -1043,17 +1159,47 @@ func (m model) panes(leftW, rightW, rows int) (string, string, string, string) {
 			checks := m.serviceChecks()
 			items := make([]item, len(checks))
 			for i, c := range checks {
-				items[i] = item{name: c.name, state: c.state, detail: c.detail, hint: c.hint}
+				items[i] = item{name: c.name, state: c.state, detail: c.detail, hint: c.hint, meta: c.state}
 			}
 			sel := m.serviceSel[ServiceOverview]
 			if sel >= len(items) {
 				sel = len(items) - 1
 			}
-			return "service checks", m.listPane(items, sel, leftW),
+			return "service checks", m.listPane(items, sel, leftW, rows),
 				"service overview", m.overviewDetail(items[sel], rightW)
 		}
 	}
 	return "", "", "", ""
+}
+
+// metaGrid renders label and value pairs in two columns when the
+// pane is wide enough, one column otherwise.
+func metaGrid(pairs [][2]string, width int) string {
+	cell := func(pair [2]string, cellW int) string {
+		label := render.Muted(fmt.Sprintf("%-15s", pair[0]))
+		return label + truncate(pair[1], cellW-15)
+	}
+	if width < 64 {
+		lines := make([]string, len(pairs))
+		for i, pair := range pairs {
+			lines[i] = cell(pair, width)
+		}
+		return strings.Join(lines, "\n")
+	}
+	colW := (width - 2) / 2
+	var lines []string
+	for i := 0; i < len(pairs); i += 2 {
+		line := cell(pairs[i], colW)
+		if i+1 < len(pairs) {
+			pad := colW + 2 - lipgloss.Width(line)
+			if pad < 2 {
+				pad = 2
+			}
+			line += strings.Repeat(" ", pad) + cell(pairs[i+1], colW)
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m model) devkitPanes(leftW, rightW, rows int) (string, string, string, string) {
@@ -1072,7 +1218,7 @@ func (m model) devkitPanes(leftW, rightW, rows int) (string, string, string, str
 			hint = "clear the filter with / or wait for the publisher workflow"
 		}
 		items := []item{{name: "devkits", state: state, detail: detail, hint: hint}}
-		return "pull request devkits", m.listPane(items, 0, leftW),
+		return "pull request devkits", m.listPane(items, 0, leftW, rows),
 			"devkit detail", m.devkitEmptyDetail(items[0], rightW)
 	}
 	items := make([]item, len(entries))
@@ -1081,17 +1227,22 @@ func (m model) devkitPanes(leftW, rightW, rows int) (string, string, string, str
 		if !entry.Current {
 			state = "warn"
 		}
+		meta := entry.PRState
+		if entry.Current {
+			meta += " · current"
+		}
 		items[i] = item{
 			name:   fmt.Sprintf("#%d %s", entry.PRNumber, entry.ID),
 			state:  state,
 			detail: entry.Version,
+			meta:   meta,
 		}
 	}
 	sel := m.sel[TabDevkits]
 	if sel >= len(entries) {
 		sel = len(entries) - 1
 	}
-	return "pull request devkits", m.listPane(items, sel, leftW),
+	return "pull request devkits", m.listPane(items, sel, leftW, rows),
 		"devkit detail", m.devkitDetail(entries[sel], rightW)
 }
 
@@ -1112,22 +1263,25 @@ func (m model) devkitEmptyDetail(it item, width int) string {
 
 func (m model) devkitDetail(entry devkit.Entry, width int) string {
 	var b strings.Builder
-	b.WriteString(render.Warn("unmerged pull request code") + "\n\n")
-	b.WriteString(render.Bold(fmt.Sprintf("PR #%d · %s", entry.PRNumber, entry.ID)) + "\n")
+	b.WriteString(render.Bold(fmt.Sprintf("PR #%d · %s", entry.PRNumber, entry.ID)) +
+		"  " + render.Badge("unmerged pull request code", "warn") + "\n")
 	if entry.PRTitle != "" {
 		b.WriteString(wrap(entry.PRTitle, width) + "\n")
 	}
-	b.WriteString(fmt.Sprintf("\nauthor      %s\n", entry.Author))
-	b.WriteString(fmt.Sprintf("state       %s\n", entry.PRState))
-	b.WriteString(fmt.Sprintf("version     %s\n", entry.Version))
-	b.WriteString(fmt.Sprintf("commit      %s\n", entry.Commit))
-	if entry.HeadCommit != "" {
-		b.WriteString(fmt.Sprintf("head        %s\n", entry.HeadCommit))
+	pairs := [][2]string{
+		{"author", entry.Author}, {"state", entry.PRState},
+		{"version", entry.Version}, {"commit", entry.Commit},
 	}
-	b.WriteString(fmt.Sprintf("current     %v\n", entry.Current))
-	b.WriteString(fmt.Sprintf("package     %s\n", entry.PackageName))
+	if entry.HeadCommit != "" {
+		pairs = append(pairs, [2]string{"head", entry.HeadCommit})
+	}
+	pairs = append(pairs, [2]string{"current", fmt.Sprint(entry.Current)})
+	b.WriteString("\n" + metaGrid(pairs, width) + "\n")
+	b.WriteString(render.Muted(fmt.Sprintf("%-15s", "package")) +
+		truncate(entry.PackageName, width-15) + "\n")
 	if entry.Integrity != "" {
-		b.WriteString("integrity   " + truncate(entry.Integrity, width-12) + "\n")
+		b.WriteString(render.Muted(fmt.Sprintf("%-15s", "integrity")) +
+			truncate(entry.Integrity, width-15) + "\n")
 	}
 	if download, ok := m.downloads[entry.ID+"@"+entry.Version]; ok {
 		b.WriteString("\ndownloaded  " + wrap(download.Path, width-12) + "\n")
@@ -1158,7 +1312,7 @@ func (m model) extensionPanes(leftW, rightW, rows int) (string, string, string, 
 		}
 		items := []item{{name: "extensions", state: state, detail: detail,
 			hint: "press n to scaffold one"}}
-		return "extensions", m.listPane(items, 0, leftW),
+		return "extensions", m.listPane(items, 0, leftW, rows),
 			"extension detail", m.extensionEmptyDetail(items[0], rightW)
 	}
 	items := make([]item, len(m.extensions))
@@ -1170,13 +1324,14 @@ func (m model) extensionPanes(leftW, rightW, rows int) (string, string, string, 
 		if !status.Supported {
 			state = "fail"
 		}
-		items[i] = item{name: status.Manifest.Name, state: state, detail: status.Manifest.Version}
+		items[i] = item{name: status.Manifest.Name, state: state,
+			detail: status.Manifest.Version, meta: "v" + status.Manifest.Version}
 	}
 	sel := m.sel[TabExtensions]
 	if sel >= len(m.extensions) {
 		sel = len(m.extensions) - 1
 	}
-	return "extensions", m.listPane(items, sel, leftW),
+	return "extensions", m.listPane(items, sel, leftW, rows),
 		"extension detail", m.extensionDetail(m.extensions[sel], rightW)
 }
 
@@ -1204,15 +1359,26 @@ func (m model) extensionDetail(status extension.Status, width int) string {
 	if !status.Supported {
 		state = "unsupported"
 	}
+	kind, badge := "pass", "current"
+	if status.Deprecated {
+		kind, badge = "warn", "deprecated"
+	}
+	if !status.Supported {
+		kind, badge = "fail", "unsupported"
+	}
 	var b strings.Builder
-	b.WriteString(render.Bold(status.Manifest.Name) + "\n\n")
-	b.WriteString(fmt.Sprintf("extension version   %s\n", status.Manifest.Version))
-	b.WriteString(fmt.Sprintf("Aither version      %s\n", status.Manifest.AitherVersion))
-	b.WriteString(fmt.Sprintf("compatibility       %d\n", status.Manifest.Compatibility))
-	b.WriteString(fmt.Sprintf("runtime contract    %d\n", status.RuntimeCompatibility))
-	b.WriteString(fmt.Sprintf("state               %s\n", state))
-	b.WriteString(fmt.Sprintf("entrypoint          %s\n", status.Manifest.Entrypoint))
-	b.WriteString("path                " + wrap(status.Manifest.Path, width-20) + "\n")
+	b.WriteString(render.Bold(status.Manifest.Name) + "  " +
+		render.Badge(badge, kind) + "\n\n")
+	b.WriteString(metaGrid([][2]string{
+		{"extension", status.Manifest.Version},
+		{"Aither version", status.Manifest.AitherVersion},
+		{"compatibility", fmt.Sprint(status.Manifest.Compatibility)},
+		{"runtime", fmt.Sprint(status.RuntimeCompatibility)},
+		{"entrypoint", status.Manifest.Entrypoint},
+	}, width) + "\n")
+	b.WriteString(render.Muted(fmt.Sprintf("%-15s", "state")) + state + "\n")
+	b.WriteString(render.Muted(fmt.Sprintf("%-15s", "path")) +
+		wrap(status.Manifest.Path, width-15) + "\n")
 	for _, warning := range status.Warnings {
 		b.WriteString("\n" + render.Warn("warning: ") + wrap(warning, width-9) + "\n")
 	}
@@ -1239,12 +1405,14 @@ func (m model) doctorDetail(sel item, width int) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("%d pass · %d warn · %d fail\n\n", pass, warn, fail))
+	b.WriteString(render.Badge(fmt.Sprintf("✓ %d pass", pass), "pass") + " " +
+		render.Badge(fmt.Sprintf("! %d warn", warn), "warn") + " " +
+		render.Badge(fmt.Sprintf("✗ %d fail", fail), "fail") + "\n\n")
 	b.WriteString(wrap("Git and gh are declared development prerequisites. Packages access warns when the active gh token lacks read:packages.", width) + "\n\n")
 	b.WriteString(render.Muted("SELECTED") + "\n")
 	b.WriteString(m.itemDetail(sel, width))
 	if m.doctorRun {
-		b.WriteString("\n" + render.AmberText("running checks ...") + "\n")
+		b.WriteString("\n" + render.AccentText("running checks ...") + "\n")
 	} else if m.doctorDone {
 		b.WriteString("\n" + render.Muted("press r to rerun") + "\n")
 	}
@@ -1253,7 +1421,15 @@ func (m model) doctorDetail(sel item, width int) string {
 
 func (m model) itemDetail(it item, width int) string {
 	var b strings.Builder
-	b.WriteString(mark(it.state) + " " + render.Bold(it.name) + "  " + render.Muted(it.state) + "\n\n")
+	kind := "muted"
+	switch it.state {
+	case "pass", "warn", "fail":
+		kind = it.state
+	case "running":
+		kind = "accent"
+	}
+	b.WriteString(mark(it.state) + " " + render.Bold(it.name) + "  " +
+		render.Badge(it.state, kind) + "\n\n")
 	b.WriteString(wrap(it.detail, width) + "\n")
 	if it.hint != "" && it.state != "pass" {
 		b.WriteString("\n" + render.Warn("hint: ") + wrap(it.hint, width-6) + "\n")
@@ -1282,7 +1458,7 @@ func (m model) overviewDetail(sel item, width int) string {
 	b.WriteString("\n" + render.Muted("SELECTED") + "\n")
 	b.WriteString(m.itemDetail(sel, width))
 	if m.doctorRun {
-		b.WriteString("\n" + render.AmberText("running checks ...") + "\n")
+		b.WriteString("\n" + render.AccentText("running checks ...") + "\n")
 	} else if m.doctorDone {
 		b.WriteString("\n" + render.Muted("press r to rerun") + "\n")
 	}
@@ -1400,7 +1576,7 @@ func (m model) metricsPanes(leftW, rightW, rows int) (string, string, string, st
 		}
 		items := []item{{name: "metrics", state: "fail", detail: detail,
 			hint: "start the service or pass --url; polling reconnects automatically"}}
-		return "routes", m.listPane(items, 0, leftW), "detail", m.itemDetail(items[0], rightW)
+		return "routes", m.listPane(items, 0, leftW, rows), "detail", m.itemDetail(items[0], rightW)
 	}
 	items := make([]item, 0, len(metrics.Requests))
 	for _, r := range metrics.Requests {
@@ -1415,6 +1591,7 @@ func (m model) metricsPanes(leftW, rightW, rows int) (string, string, string, st
 			state: state,
 			detail: fmt.Sprintf("%d requests recorded for %s with status %d",
 				r.Count, r.Route, r.Status),
+			meta: fmt.Sprint(r.Count),
 		})
 	}
 	if len(items) == 0 {
@@ -1426,8 +1603,10 @@ func (m model) metricsPanes(leftW, rightW, rows int) (string, string, string, st
 		sel = len(items) - 1
 	}
 	var right strings.Builder
-	right.WriteString(fmt.Sprintf("requests %d total · %d errors\nin flight %d · busy rejections %d\n\n",
-		metrics.TotalRequests, metrics.ErrorRequests, metrics.InFlight, metrics.RejectedBusy))
+	right.WriteString(render.Badge(fmt.Sprintf("%d requests", metrics.TotalRequests), "accent") + " " +
+		render.Badge(fmt.Sprintf("%d errors", metrics.ErrorRequests), "fail") + " " +
+		render.Badge(fmt.Sprintf("%d in flight", metrics.InFlight), "muted") + " " +
+		render.Badge(fmt.Sprintf("%d busy rejections", metrics.RejectedBusy), "warn") + "\n\n")
 	right.WriteString(m.itemDetail(items[sel], rightW))
 	if len(metrics.ChatOperations) > 0 {
 		right.WriteString("\n" + render.Muted("CHAT OPERATIONS") + "\n")
@@ -1436,17 +1615,17 @@ func (m model) metricsPanes(leftW, rightW, rows int) (string, string, string, st
 		}
 	}
 	right.WriteString("\n" + render.Muted("auto-refresh on · r refresh now"))
-	return "routes", m.listPane(items, sel, leftW), "metrics", right.String()
+	return "routes", m.listPane(items, sel, leftW, rows), "metrics", right.String()
 }
 
 func (m model) chatPanes(leftW, rightW, rows int) (string, string, string, string) {
 	left := render.Muted("streaming chat\nagainst\n/v1/chat/stream\n\nread-only:\nobserves the\nstream, never\nconfigures")
 	if m.chatBusy {
-		left += "\n\n" + render.AmberText("◆ streaming ...")
+		left += "\n\n" + render.AccentText("◆ streaming ...")
 	}
 	var lines []string
 	for _, line := range m.chatLines {
-		who := render.AmberText("you")
+		who := render.AccentText("you")
 		if line.role == "aither" {
 			who = render.Pass("aither")
 		}
@@ -1474,7 +1653,7 @@ func (m model) chatPanes(leftW, rightW, rows int) (string, string, string, strin
 	if m.chatMeta != "" {
 		right.WriteString(render.Muted(m.chatMeta) + "\n")
 	}
-	right.WriteString("\n" + render.AmberText("› ") + m.chatInput + "▌")
+	right.WriteString("\n" + render.AccentText("› ") + m.chatInput + "▌")
 	return "chat", left, "stream", right.String()
 }
 

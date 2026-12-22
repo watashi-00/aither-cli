@@ -1,5 +1,6 @@
-// Package render holds the shared terminal styles: dark surfaces and
-// the Aither amber accent, no gradients or glow.
+// Package render holds the shared terminal styles: flat dark
+// surfaces on #121212 with the Kaelith purple accent, no gradients
+// or glow.
 package render
 
 import (
@@ -8,21 +9,41 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 	"github.com/watashi-00/aither-cli/internal/client"
 	"github.com/watashi-00/aither-cli/internal/doctor"
 )
 
-// Amber is the Aither accent.
-const Amber = "#f59e0b"
+// Accent is the Kaelith purple, the single strong color of the CLI.
+// The site keeps its amber for now; the two surfaces diverge on
+// purpose until the site follows.
+const Accent = "#a855f7"
+
+// Background is the flat page background behind every panel.
+const Background = "#121212"
+
+// Surface is the flat panel fill, one step above the background.
+const Surface = "#171717"
+
+// Border is the resting panel border.
+const Border = "#2a2a2a"
+
+// Text is the primary foreground.
+const Text = "#e5e5e5"
+
+// AccentTint is the flat purple-gray fill behind the selected row
+// and the active tab.
+const AccentTint = "#2e1a47"
 
 var (
-	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(Amber))
+	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(Accent))
 	passStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#22c55e"))
-	warnStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color(Amber))
+	warnStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#eab308"))
 	failStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#ef4444"))
-	mutedStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#a0a0a0"))
+	mutedStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#a3a3a3"))
 	borderStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("#2a2a2a")).Padding(0, 1)
+			BorderForeground(lipgloss.Color(Border)).
+			Background(lipgloss.Color(Surface)).Padding(0, 1)
 )
 
 // SetColorEnabled toggles ANSI color output.
@@ -122,15 +143,35 @@ func SnapshotText(s Snapshot) string {
 	return b.String()
 }
 
-// AmberText renders text in the Aither accent.
-func AmberText(text string) string { return titleStyle.Render(text) }
+// AccentText renders text in the Kaelith purple accent.
+func AccentText(text string) string { return titleStyle.Render(text) }
+
+// Badge renders a status pill: colored text on a flat tinted fill.
+// Kind is one of pass, warn, fail, accent, or muted.
+func Badge(text, kind string) string {
+	fg, bg := "#a3a3a3", "#262626"
+	switch kind {
+	case "pass":
+		fg, bg = "#22c55e", "#14291c"
+	case "warn":
+		fg, bg = "#eab308", "#2e2608"
+	case "fail":
+		fg, bg = "#ef4444", "#331416"
+	case "accent":
+		fg, bg = Accent, AccentTint
+	}
+	return lipgloss.NewStyle().Bold(true).
+		Foreground(lipgloss.Color(fg)).
+		Background(lipgloss.Color(bg)).
+		Padding(0, 1).Render(text)
+}
 
 // Bold renders bold primary text.
 func Bold(text string) string { return lipgloss.NewStyle().Bold(true).Render(text) }
 
 // Dim renders barely-visible dotted grid text.
 func Dim(text string) string {
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("#2a2a2a")).Render(text)
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("#3f3f46")).Render(text)
 }
 
 // Pass renders text in the pass color.
@@ -142,6 +183,26 @@ func Warn(text string) string { return warnStyle.Render(text) }
 // Fail renders text in the failure color.
 func Fail(text string) string { return failStyle.Render(text) }
 
+// FillAfterReset reapplies a flat background after every ANSI
+// reset inside content, so styled segments do not punch holes of
+// terminal background through the fill.
+func FillAfterReset(content, hex string) string {
+	if lipgloss.ColorProfile() == termenv.Ascii || len(hex) != 7 {
+		return content
+	}
+	var r, g, b int
+	if _, err := fmt.Sscanf(hex[1:], "%02x%02x%02x", &r, &g, &b); err != nil {
+		return content
+	}
+	bg := fmt.Sprintf("\x1b[48;2;%d;%d;%dm", r, g, b)
+	return bg + strings.ReplaceAll(content, "\x1b[0m", "\x1b[0m"+bg)
+}
+
+// SurfaceFill is FillAfterReset with the panel surface color.
+func SurfaceFill(content string) string {
+	return FillAfterReset(content, Surface)
+}
+
 // Panel renders a titled bordered panel at an exact outer size.
 func Panel(title, content string, width, height int, focused bool) string {
 	if width < 10 {
@@ -150,15 +211,21 @@ func Panel(title, content string, width, height int, focused bool) string {
 	if height < 4 {
 		height = 4
 	}
-	border := "#2a2a2a"
+	border := Border
 	if focused {
-		border = Amber
+		border = Accent
 	}
-	head := mutedStyle.Render(strings.ToUpper(title))
-	body := head + "\n" + content
+	head := lipgloss.NewStyle().Bold(true).
+		Foreground(lipgloss.Color(Text)).Render(strings.ToUpper(title))
+	lines := strings.Split(head+"\n"+content, "\n")
+	if len(lines) > height-2 {
+		lines = lines[:height-2]
+	}
+	body := SurfaceFill(strings.Join(lines, "\n"))
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color(border)).
+		Background(lipgloss.Color(Surface)).
 		Padding(0, 1).
 		Width(width - 2).
 		Height(height - 2).

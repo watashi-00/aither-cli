@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/watashi-00/aither-cli/internal/client"
 	"github.com/watashi-00/aither-cli/internal/devkit"
 	"github.com/watashi-00/aither-cli/internal/extension"
@@ -395,5 +396,56 @@ func TestExtensionsAndDoctorTabs(t *testing.T) {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("doctor frame missing %q:\n%s", want, frame)
 		}
+	}
+}
+
+func TestModernFrameGeometryAndBadges(t *testing.T) {
+	fake := &fakeDevkits{}
+	m := NewModelWithOptions(client.New("http://127.0.0.1:8080", ""), time.Second, "dev",
+		TabDevkits, Options{Devkits: fake})
+	for _, size := range [][2]int{{160, 48}, {120, 40}, {90, 30}, {70, 24}} {
+		updated, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		result, err := fake.List(context.Background(), devkit.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated, _ = updated.Update(devkitListMsg{result: result})
+		updated, _ = updated.Update(snapshotMsg(onlineSnapshot()))
+		frame := updated.View()
+		lines := strings.Split(strings.TrimSuffix(frame, "\n"), "\n")
+		if len(lines) != size[1] {
+			t.Fatalf("%dx%d frame has %d lines, want %d:\n%s",
+				size[0], size[1], len(lines), size[1], frame)
+		}
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got > size[0] {
+				t.Fatalf("%dx%d line %d width %d:\n%s", size[0], size[1], i, got, frame)
+			}
+		}
+		for _, want := range []string{"Devkits 2", "open · current",
+			"unmerged pull request code", "service online"} {
+			if size[0] >= 90 && !strings.Contains(frame, want) {
+				t.Fatalf("%dx%d frame missing %q:\n%s", size[0], size[1], want, frame)
+			}
+		}
+	}
+	if render.Accent != "#a855f7" || render.Background != "#121212" {
+		t.Fatalf("palette drifted: accent %s background %s",
+			render.Accent, render.Background)
+	}
+}
+
+func TestListPaneWindowsAroundSelection(t *testing.T) {
+	m := model{}
+	items := make([]item, 30)
+	for i := range items {
+		items[i] = item{name: fmt.Sprintf("item-%02d", i), state: "pass", meta: "ok"}
+	}
+	pane := m.listPane(items, 25, 30, 5)
+	if !strings.Contains(pane, "item-25") || strings.Contains(pane, "item-00") {
+		t.Fatalf("list did not window around selection:\n%s", pane)
+	}
+	if got := len(strings.Split(pane, "\n")); got != 5 {
+		t.Fatalf("window has %d rows, want 5:\n%s", got, pane)
 	}
 }
