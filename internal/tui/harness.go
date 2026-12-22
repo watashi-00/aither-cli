@@ -164,16 +164,17 @@ type model struct {
 	help        bool
 	quit        bool
 
-	devkitResult     devkit.Result
-	devkitLoaded     bool
-	devkitLoading    bool
-	devkitErr        error
-	devkitFilter     string
-	devkitFiltering  bool
-	devkitFilterEdit string
-	devkitStatus     string
-	devkitBusy       bool
-	downloads        map[string]devkit.DownloadResult
+	devkitResult         devkit.Result
+	devkitLoaded         bool
+	devkitLoading        bool
+	devkitErr            error
+	devkitFilter         string
+	devkitFiltering      bool
+	devkitFilterEdit     string
+	devkitFilterOriginal string
+	devkitStatus         string
+	devkitBusy           bool
+	downloads            map[string]devkit.DownloadResult
 
 	extensions       []extension.Status
 	extensionErrors  []string
@@ -601,14 +602,27 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.tab == TabDevkits && m.devkitFiltering {
 		switch key {
 		case "esc":
+			m.devkitFilter = m.devkitFilterOriginal
+			m.devkitFilterEdit = m.devkitFilterOriginal
 			m.devkitFiltering = false
+			m.clampSel()
 		case "enter":
 			m.devkitFilter = strings.TrimSpace(m.devkitFilterEdit)
 			m.devkitFiltering = false
-			m.sel[TabDevkits] = 0
+			m.clampSel()
+		case "up":
+			m.sel[TabDevkits]--
+			m.clampSel()
+		case "down":
+			m.sel[TabDevkits]++
 			m.clampSel()
 		default:
-			m.devkitFilterEdit, _ = typeInto(m.devkitFilterEdit, msg)
+			if value, changed := typeInto(m.devkitFilterEdit, msg); changed {
+				m.devkitFilterEdit = value
+				m.devkitFilter = strings.TrimSpace(value)
+				m.sel[TabDevkits] = 0
+				m.clampSel()
+			}
 		}
 		return m, nil
 	}
@@ -697,6 +711,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "/":
 		if m.tab == TabDevkits {
 			m.devkitFiltering = true
+			m.devkitFilterOriginal = m.devkitFilter
 			m.devkitFilterEdit = m.devkitFilter
 		}
 	case "d", "enter":
@@ -793,7 +808,7 @@ func (m model) overviewItems() []item {
 		ready = item{name: "readiness", state: "warn", detail: s.ReadyNote,
 			hint: "a configured provider is unavailable; check provider base URL, model, and credentials in the service config"}
 	}
-	auth := item{name: "auth", state: "pass", detail: "token accepted or not required"}
+	auth := item{name: "auth", state: "pass", detail: "accepted or not required"}
 	if s.AuthKnown && !s.AuthOK {
 		auth = item{name: "auth", state: "fail", detail: s.AuthNote,
 			hint: "pass --token or set AITHER_TOKEN to the service bearer token"}
@@ -801,12 +816,10 @@ func (m model) overviewItems() []item {
 	metrics := item{name: "metrics", state: "fail", detail: s.Error}
 	if s.Metrics != nil {
 		metrics = item{name: "metrics", state: "pass",
-			detail: fmt.Sprintf("%d requests, %d errors, %d in flight, %d busy rejections",
-				s.Metrics.TotalRequests, s.Metrics.ErrorRequests,
-				s.Metrics.InFlight, s.Metrics.RejectedBusy)}
+			detail: "available"}
 	}
 	return []item{
-		{name: "service", state: "pass", detail: "reachable at " + s.URL},
+		{name: "service", state: "pass", detail: "reachable"},
 		{name: "health", state: "pass", detail: "runtime is RUNNING"},
 		ready, auth, metrics,
 	}
@@ -893,16 +906,6 @@ func (m model) View() string {
 		margin = 1
 	}
 	innerW := w - 2*margin
-	state := render.Fail("offline")
-	if m.online() {
-		state = render.Pass("online")
-	} else if !m.loaded {
-		state = render.Warn("connecting")
-	}
-	updated := "—"
-	if m.loaded {
-		updated = m.snapshot.FetchedAt.Format("15:04:05")
-	}
 
 	var sections []string
 	used := 0
@@ -911,61 +914,21 @@ func (m model) View() string {
 		used += strings.Count(block, "\n") + 1
 	}
 	if h >= 30 {
-		add(m.topBar(innerW))
-		add(render.Rule(innerW))
-	}
-	if h >= 28 && innerW >= 40 {
 		scale := 1
 		if innerW >= 150 {
 			scale = 2
 		}
 		add(strings.Join(renderBanner(scale), "\n"))
+		add(m.subtitle(innerW))
 	} else {
-		add(render.AccentText("AITHER"))
+		add(render.AccentText("AITHER") + "  " + render.Muted(tabNames[m.tab]))
 	}
-	_, phrase := m.headerContext(state, updated)
-	subtitle := render.Muted(truncate(
-		"devkits  ·  extensions  ·  service  ·  doctor",
-		innerW-lipgloss.Width(phrase)-2))
-	right := render.ItalicAccent(phrase)
-	gap := innerW - lipgloss.Width(subtitle) - lipgloss.Width(right)
-	if gap < 2 {
-		gap = 2
-	}
-	add(subtitle + strings.Repeat(" ", gap) + right)
-	if h >= 36 {
-		add("")
-	}
-	add(m.tabsBar(innerW, state, updated))
-	if h >= 36 {
-		add("")
-	}
-	// Footer is a divider plus one status line.
+	add(m.tabsBar(innerW))
 	panelH := h - used - 2
 	if panelH < 6 {
 		panelH = 6
 	}
-	leftW := innerW * 40 / 100
-	if leftW < 28 {
-		leftW = 28
-	}
-	if leftW > innerW-32 {
-		leftW = innerW - 32
-	}
-	rightW := innerW - leftW - 2
-
-	if m.help {
-		add(render.Panel("Help", "? close", m.helpText(innerW-6), innerW, panelH, true))
-	} else {
-		leftTitle, leftAction, left, right := m.panes(
-			leftW-6, rightW-6, render.PanelContentHeight(panelH, true),
-			render.PanelContentHeight(panelH, false))
-		left = m.pinListFooter(left, leftW-6, render.PanelContentHeight(panelH, true))
-		add(lipgloss.JoinHorizontal(lipgloss.Top,
-			render.Panel(leftTitle, leftAction, left, leftW, panelH, true),
-			"  ",
-			render.Panel("", "", right, rightW, panelH, false)))
-	}
+	add(m.body(innerW, panelH))
 	add(render.Rule(innerW))
 	add(m.footer(innerW))
 
@@ -975,21 +938,23 @@ func (m model) View() string {
 		lines[i] = pad + line
 	}
 	frame := strings.Join(lines, "\n")
-	return lipgloss.NewStyle().
+	frame = lipgloss.NewStyle().
 		Background(lipgloss.Color(render.Background)).
 		Width(w).Height(h).MaxWidth(w).MaxHeight(h).
-		Render(render.FillAfterReset(frame, render.Background))
+		Render(frame)
+	return overlayCenter(frame, m.modal(), w, h)
 }
 
-// pinListFooter anchors a real count line at the bottom of the
-// list panel so a short list still ends at the panel edge.
-func (m model) pinListFooter(content string, width, rows int) string {
-	var text string
+func (m model) subtitle(width int) string {
+	left, right := "", ""
 	switch m.tab {
 	case TabDevkits:
-		text = m.devkitSummary()
+		left, right = "watashi-00/Aither · GitHub Packages", "unmerged PR code"
 	case TabExtensions:
-		text = m.extensionSummary()
+		left = fmt.Sprintf("runtime compatibility %d", extension.CurrentCompatibility)
+		right = "deprecated still loads"
+	case TabService:
+		left, right = m.client.BaseURL(), m.pingLabel()
 	case TabDoctor:
 		pass := 0
 		for _, check := range m.checks {
@@ -997,51 +962,15 @@ func (m model) pinListFooter(content string, width, rows int) string {
 				pass++
 			}
 		}
-		text = fmt.Sprintf("%d/%d checks pass", pass, len(m.checks))
-	default:
-		text = "ping " + m.pingLabel()
+		left, right = "git · gh · Packages · service", fmt.Sprintf("%d/%d pass", pass, len(m.checks))
 	}
-	used := strings.Count(content, "\n") + 1
-	pad := rows - used - 2
-	if pad < 1 {
-		return content
-	}
-	return content + strings.Repeat("\n", pad) + render.Rule(width) +
-		"\n" + render.Muted(truncate(text, width))
-}
-
-// topBar is the thin strip above the banner: prompt mark on the
-// left, clock and current context on the right.
-func (m model) topBar(w int) string {
-	left := render.AccentText(">_")
-	label := "GitHub Packages"
-	switch m.tab {
-	case TabExtensions:
-		label = "Extensions"
-	case TabService:
-		label = "Service"
-	case TabDoctor:
-		label = "Doctor"
-	}
-	right := render.Muted(time.Now().Format("Jan 2 15:04") + "  │  " + label)
-	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
+	leftStyled := render.Muted(truncate(left, max(10, width-lipgloss.Width(right)-2)))
+	rightStyled := render.ItalicAccent(right)
+	gap := width - lipgloss.Width(leftStyled) - lipgloss.Width(rightStyled)
 	if gap < 2 {
 		gap = 2
 	}
-	return left + strings.Repeat(" ", gap) + right
-}
-
-func (m model) headerContext(state, updated string) (string, string) {
-	switch m.tab {
-	case TabDevkits:
-		return "watashi-00/Aither", "unmerged PR code"
-	case TabExtensions:
-		return "compatibility " + fmt.Sprint(extension.CurrentCompatibility), "deprecated still loads"
-	case TabDoctor:
-		return "git · gh · packages", "r rerun"
-	default:
-		return m.client.BaseURL(), "⌁ " + m.pingLabel()
-	}
+	return leftStyled + strings.Repeat(" ", gap) + rightStyled
 }
 
 var tabIcons = []string{"▦", "✦", "⌁", "✚"}
@@ -1072,70 +1001,41 @@ func (m model) tabBadge(tab Tab) string {
 	return ""
 }
 
-// tabsBar is the rounded navigation bar: icon tabs with count
-// badges on the left, the current context chip on the right. On
-// short terminals it collapses to one line so panels keep room.
-func (m model) tabsBar(w int, state, updated string) string {
+func (m model) tabsBar(w int) string {
 	parts := make([]string, len(tabNames))
 	for i, name := range tabNames {
-		label := fmt.Sprintf("   %s  %s", tabIcons[i], name)
+		label := tabIcons[i] + " " + name
 		if badge := m.tabBadge(Tab(i)); badge != "" {
-			label += "  " + lipgloss.NewStyle().Bold(true).
-				Foreground(lipgloss.Color(render.Background)).
-				Background(lipgloss.Color(render.Accent)).
-				Padding(0, 1).Render(badge)
+			label += " " + badge
 		}
-		label += "   "
 		if Tab(i) == m.tab {
-			parts[i] = lipgloss.NewStyle().Bold(true).
-				Foreground(lipgloss.Color(render.Accent)).
-				Background(lipgloss.Color(render.SurfaceRaised)).
-				Render(render.FillAfterReset(label, render.SurfaceRaised))
+			parts[i] = render.AccentText("[ " + label + " ]")
 		} else {
-			parts[i] = render.Muted(label)
+			parts[i] = render.Muted("  " + label + "  ")
 		}
 	}
 	line := strings.Join(parts, "   ")
 	if lipgloss.Width(line) > w-4 {
 		compact := make([]string, len(tabNames))
 		for i, name := range tabNames {
-			label := fmt.Sprintf(" %s %s ", tabIcons[i], name)
+			label := tabIcons[i] + " " + name
 			if Tab(i) == m.tab {
-				compact[i] = lipgloss.NewStyle().Bold(true).
-					Foreground(lipgloss.Color(render.Accent)).
-					Background(lipgloss.Color(render.SurfaceRaised)).
-					Render(render.FillAfterReset(label, render.SurfaceRaised))
+				compact[i] = render.AccentText("[" + label + "]")
 			} else {
 				compact[i] = render.Muted(label)
 			}
 		}
-		line = strings.Join(compact, " ")
-	}
-	context, _ := m.headerContext(state, updated)
-	chipMax := w - 4 - lipgloss.Width(line) - 6
-	if chipMax >= 8 {
-		chipText := "▦ " + truncate(context, chipMax) + " ▾"
-		chip := lipgloss.NewStyle().
-			Foreground(lipgloss.Color(render.Text)).
-			Background(lipgloss.Color(render.SurfaceRaised)).
-			Padding(0, 1).
-			Render(render.FillAfterReset(chipText, render.SurfaceRaised))
-		gap := w - 4 - lipgloss.Width(line) - lipgloss.Width(chip)
-		if gap >= 2 {
-			line += strings.Repeat(" ", gap) + chip
-		}
+		line = strings.Join(compact, "  ")
 	}
 	if m.height < 26 {
-		return line
+		return exactBlock(line, w, 1)
 	}
-	return lipgloss.NewStyle().
+	return exactBlock(lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color(render.Border)).
 		Background(lipgloss.Color(render.Surface)).
-		Padding(0, 1).
-		Width(w - 2).
-		MaxWidth(w).
-		Render(render.SurfaceFill(line))
+		Padding(0, 1).Width(w-2).MaxWidth(w).
+		Render(render.SurfaceFill(line)), w, 3)
 }
 
 func (m model) footer(w int) string {
@@ -1143,7 +1043,7 @@ func (m model) footer(w int) string {
 	switch m.tab {
 	case TabDevkits:
 		if m.devkitFiltering {
-			keys = "type filter · enter apply · esc cancel"
+			keys = "type to filter · ↑↓ select · enter keep · esc cancel"
 		} else {
 			keys = "↑↓ move · / filter · d download · a download all · r refresh · q quit"
 		}
@@ -1178,17 +1078,39 @@ func (m model) footer(w int) string {
 			keys = "o · m · c · r · tab · q quit"
 		}
 	}
-	status := render.Fail("●") + " " + render.Fail("service offline")
-	if m.online() {
-		label := "service online · " + m.pingLabel()
-		if w < 90 {
-			label = "online"
+	status := ""
+	switch m.tab {
+	case TabDevkits:
+		status = render.Muted(fmt.Sprintf("%d package(s)", len(m.filteredDevkits())))
+		if m.devkitFilter != "" {
+			status += render.AccentText(fmt.Sprintf(" · filter %q", m.devkitFilter))
 		}
-		status = render.Pass("●") + " " + render.Pass(label)
-	} else if !m.loaded {
-		status = render.Warn("●") + " " + render.Warn("service connecting")
+	case TabExtensions:
+		deprecated := 0
+		for _, ext := range m.extensions {
+			if ext.Deprecated {
+				deprecated++
+			}
+		}
+		status = render.Muted(fmt.Sprintf("%d extension(s) · %d deprecated", len(m.extensions), deprecated))
+	case TabDoctor:
+		pass := 0
+		for _, check := range m.checks {
+			if check.state == "pass" {
+				pass++
+			}
+		}
+		status = render.Muted(fmt.Sprintf("%d/%d checks pass", pass, len(m.checks)))
+	case TabService:
+		if m.online() {
+			status = render.Pass("● online · " + m.pingLabel())
+		} else if m.loaded {
+			status = render.Fail("● offline")
+		} else {
+			status = render.Warn("● connecting")
+		}
 	}
-	right := "aither " + m.version + "  ·  watashi-00"
+	right := "aither " + m.version
 	keys = truncate(keys, w-lipgloss.Width(status)-lipgloss.Width(right)-8)
 	mid := render.Muted(keys)
 	gap := w - lipgloss.Width(status) - lipgloss.Width(mid) - lipgloss.Width(right) - 4
@@ -1205,7 +1127,8 @@ service observation, and environment checks.
 
 Tabs: 1 Devkits · 2 Extensions · 3 Service · 4 Doctor
 Move: up/down arrows or j/k · Switch tab: tab, shift+tab, left/right, h/l
-Devkits: / filters by pull request, version, author, title, or commit.
+Devkits: / opens a filter popup. Results update while typing; enter keeps
+the filter and esc restores the previous one.
 d downloads the selected devkit and a downloads every devkit published
 for the same pull request version. Checksums and embedded metadata are
 verified before installation. Pull request devkits are unmerged code.
@@ -1215,282 +1138,6 @@ Service: o Overview · m Metrics · c Chat. Chat enter or i types,
 enter sends, esc navigates.
 Doctor: r reruns git, gh, Packages access, and service checks.
 Quit: q (ctrl+c anywhere) · Help: ? toggles this overlay`, width)
-}
-
-// listPane renders dense rows in the reference columns: status
-// mark, name, middle column, title, and right aligned meta. Rows
-// get vertical breathing room when the panel can afford it, and
-// the selected row is outlined when a full three line slot fits.
-func (m model) listPane(items []item, sel, width, rows int) string {
-	if rows < 1 {
-		rows = len(items)
-	}
-	slot := 1
-	if len(items)*3 <= rows {
-		slot = 3
-	} else if len(items)*2 <= rows {
-		slot = 2
-	}
-	visible := rows / slot
-	if visible < 1 {
-		visible = 1
-	}
-	start := 0
-	if sel >= visible {
-		start = sel - visible + 1
-	}
-	if start+visible > len(items) {
-		start = len(items) - visible
-	}
-	if start < 0 {
-		start = 0
-	}
-	end := start + visible
-	if end > len(items) {
-		end = len(items)
-	}
-
-	nameW, midW, metaW, meta2W := 0, 0, 0, 0
-	for _, it := range items {
-		nameW = max(nameW, lipgloss.Width(it.name))
-		midW = max(midW, lipgloss.Width(it.mid))
-		metaW = max(metaW, lipgloss.Width(it.meta))
-		meta2W = max(meta2W, lipgloss.Width(it.meta2))
-	}
-	nameW = min(max(nameW, 6), 26)
-	midW = min(midW, 20)
-
-	row := func(it item, contentW int) string {
-		nW, mW, mtW, mt2W := nameW, midW, metaW, meta2W
-		fixed := func() int {
-			n := 2 + nW
-			if mW > 0 {
-				n += 2 + mW
-			}
-			if mtW > 0 {
-				n += 2 + mtW
-			}
-			if mt2W > 0 {
-				n += 2 + mt2W
-			}
-			return n
-		}
-		if fixed() > contentW {
-			mt2W = 0
-		}
-		// The title column outranks the far right state column:
-		// drop the state before letting the title vanish.
-		if it.title != "" && contentW-fixed()-2 < 14 {
-			mt2W = 0
-		}
-		if fixed() > contentW {
-			mtW = 0
-		}
-		if fixed() > contentW && mW > 6 {
-			mW = max(6, mW-(fixed()-contentW))
-		}
-		if fixed() > contentW {
-			nW = max(6, nW-(fixed()-contentW))
-		}
-		line := mark(it.state) + " " +
-			fmt.Sprintf("%-*s", nW, truncate(it.name, nW))
-		if mW > 0 {
-			line += "  " + fmt.Sprintf("%-*s", mW, truncate(it.mid, mW))
-		}
-		if titleW := contentW - fixed() - 2; titleW >= 10 && it.title != "" {
-			line += "  " + render.Muted(fmt.Sprintf("%-*s", titleW, truncate(it.title, titleW)))
-		} else if fixed() < contentW {
-			line += strings.Repeat(" ", contentW-fixed())
-		}
-		if mtW > 0 {
-			line += "  " + render.Muted(fmt.Sprintf("%*s", mtW, truncate(it.meta, mtW)))
-		}
-		if mt2W > 0 {
-			line += "  " + render.Muted(fmt.Sprintf("%*s", mt2W, truncate(it.meta2, mt2W)))
-		}
-		return line
-	}
-
-	var lines []string
-	for i := start; i < end; i++ {
-		content := row(items[i], width-4)
-		switch {
-		case slot == 3 && i == sel:
-			inner := " " + content
-			pad := width - 2 - lipgloss.Width(inner)
-			if pad < 0 {
-				pad = 0
-			}
-			inner += strings.Repeat(" ", pad)
-			tint := lipgloss.NewStyle().Bold(true).
-				Foreground(lipgloss.Color(render.Text)).
-				Background(lipgloss.Color(render.AccentTint))
-			lines = append(lines,
-				render.AccentText("╭"+strings.Repeat("─", width-2)+"╮"),
-				render.AccentText("│")+tint.Render(render.FillAfterReset(inner, render.AccentTint))+render.AccentText("│"),
-				render.AccentText("╰"+strings.Repeat("─", width-2)+"╯"))
-		case slot == 3:
-			lines = append(lines, "", "  "+content, "")
-		case slot == 2 && i == sel:
-			inner := " " + content
-			pad := width - lipgloss.Width(inner)
-			if pad < 0 {
-				pad = 0
-			}
-			tint := lipgloss.NewStyle().Bold(true).
-				Foreground(lipgloss.Color(render.Text)).
-				Background(lipgloss.Color(render.AccentTint))
-			lines = append(lines,
-				tint.Render(render.FillAfterReset(inner+strings.Repeat(" ", pad), render.AccentTint)),
-				tint.Render(render.FillAfterReset(strings.Repeat(" ", width), render.AccentTint)))
-		case slot == 2:
-			lines = append(lines, "  "+content, "")
-		default:
-			if i == sel {
-				inner := " " + content
-				pad := width - lipgloss.Width(inner)
-				if pad < 0 {
-					pad = 0
-				}
-				tint := lipgloss.NewStyle().Bold(true).
-					Foreground(lipgloss.Color(render.Text)).
-					Background(lipgloss.Color(render.AccentTint))
-				lines = append(lines,
-					tint.Render(render.FillAfterReset(inner+strings.Repeat(" ", pad), render.AccentTint)))
-			} else {
-				lines = append(lines, "  "+content)
-			}
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-// metaGrid renders icon, label and value triples in two columns
-// when the pane is wide enough, one column otherwise. Rows get a
-// blank line between them when the detail panel is tall.
-func metaGrid(triples [][3]string, width int, spaced bool) string {
-	single := width < 40
-	labelW := 0
-	for _, t := range triples {
-		labelW = max(labelW, len(t[1]))
-	}
-	cell := func(t [3]string, cellW int) string {
-		label := render.AccentText(t[0]) + " " +
-			render.Muted(fmt.Sprintf("%-*s", labelW, t[1]))
-		return label + "  " + truncate(t[2], cellW-labelW-4)
-	}
-	var rows []string
-	if single {
-		for _, t := range triples {
-			rows = append(rows, cell(t, width))
-		}
-	} else {
-		colW := (width - 2) / 2
-		for i := 0; i < len(triples); i += 2 {
-			line := cell(triples[i], colW)
-			if i+1 < len(triples) {
-				pad := colW + 2 - lipgloss.Width(line)
-				if pad < 2 {
-					pad = 2
-				}
-				line += strings.Repeat(" ", pad) + cell(triples[i+1], colW)
-			}
-			rows = append(rows, line)
-		}
-	}
-	if spaced {
-		return strings.Join(rows, "\n\n")
-	}
-	return strings.Join(rows, "\n")
-}
-
-// detailHeader is the reference detail title row: accent icon,
-// bold title, status badge, and a right aligned meta note.
-func detailHeader(icon, title, badge, kind, right string, width int) string {
-	left := render.AccentText(icon) + " " + render.Bold(title)
-	if badge != "" {
-		left += "  " + render.Badge(badge, kind)
-	}
-	if right == "" {
-		return left
-	}
-	rightStyled := render.Muted(right)
-	gap := width - lipgloss.Width(left) - lipgloss.Width(rightStyled)
-	if gap < 2 {
-		return left
-	}
-	return left + strings.Repeat(" ", gap) + rightStyled
-}
-
-// sectionBox is the expandable section of the reference: a header
-// row with actions on the right, then a bordered box of numbered
-// lines. Lines arrive styled; numbering is muted.
-func sectionBox(title, actions string, lines []string, width int, height ...int) string {
-	head := render.AccentText("▼") + " " + render.Bold(title)
-	if actions != "" {
-		right := render.Muted(actions)
-		gap := width - lipgloss.Width(head) - lipgloss.Width(right)
-		if gap >= 2 {
-			head += strings.Repeat(" ", gap) + right
-		}
-	}
-	numbered := make([]string, len(lines))
-	for i, line := range lines {
-		numbered[i] = lipgloss.NewStyle().MaxWidth(width - 4).Render(
-			render.Muted(fmt.Sprintf("%d", i+1)) + "  " +
-				render.Muted("▸") + " " + line)
-	}
-	joiner := "\n"
-	if len(height) > 0 && height[0] >= 28 && len(numbered) <= 10 {
-		joiner = "\n\n"
-	}
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(render.Border)).
-		Background(lipgloss.Color(render.Surface)).
-		Padding(0, 1).
-		Width(width - 2).
-		MaxWidth(width).
-		Render(render.SurfaceFill(strings.Join(numbered, joiner)))
-	return head + "\n" + box
-}
-
-// summaryBar is the strip pinned to the bottom of the detail
-// panel: summary label, then real counts separated by dividers.
-func summaryBar(items []string, width int) string {
-	parts := []string{render.AccentText("▦") + " " + render.AccentText("Summary")}
-	for _, item := range items {
-		candidate := append(append([]string{}, parts...), item)
-		if lipgloss.Width(strings.Join(candidate, "  │  ")) > width {
-			break
-		}
-		parts = candidate
-	}
-	line := strings.Join(parts, render.Muted("  │  "))
-	return render.Rule(width) + "\n" + line
-}
-
-// pinSummary pads content so the summary bar sits at the bottom
-// of the detail panel, the way the reference anchors it.
-func pinSummary(content, summary string, height int) string {
-	if summary == "" {
-		return content
-	}
-	summaryLines := strings.Count(summary, "\n") + 1
-	lines := strings.Split(content, "\n")
-	if len(lines)+summaryLines > height {
-		keep := height - summaryLines
-		if keep < 1 {
-			keep = 1
-		}
-		lines = lines[:keep]
-		content = strings.Join(lines, "\n")
-	}
-	pad := height - len(lines) - summaryLines
-	if pad < 0 {
-		pad = 0
-	}
-	return content + strings.Repeat("\n", pad+1) + summary
 }
 
 // relativeTime renders a real timestamp the way the reference
@@ -1510,453 +1157,6 @@ func relativeTime(t time.Time) string {
 	default:
 		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 	}
-}
-
-func (m model) panes(leftW, rightW, leftRows, rightH int) (string, string, string, string) {
-	switch m.tab {
-	case TabDevkits:
-		return m.devkitPanes(leftW, rightW, leftRows, rightH)
-	case TabExtensions:
-		return m.extensionPanes(leftW, rightW, leftRows, rightH)
-	case TabDoctor:
-		items := make([]item, len(m.checks))
-		for i, c := range m.checks {
-			items[i] = item{name: c.name, title: c.detail, state: c.state,
-				detail: c.detail, hint: c.hint, meta: c.state}
-		}
-		sel := m.sel[TabDoctor]
-		if sel >= len(items) {
-			sel = len(items) - 1
-		}
-		return "Checks", "r rerun", m.listPane(items, sel, leftW, leftRows),
-			m.doctorDetail(items[sel], rightW, rightH)
-	case TabService:
-		switch m.serviceView {
-		case ServiceMetrics:
-			return m.metricsPanes(leftW, rightW, leftRows, rightH)
-		case ServiceChat:
-			return m.chatPanes(leftW, rightW, leftRows, rightH)
-		default:
-			checks := m.serviceChecks()
-			items := make([]item, len(checks))
-			for i, c := range checks {
-				items[i] = item{name: c.name, title: c.detail, state: c.state,
-					detail: c.detail, hint: c.hint, meta: c.state}
-			}
-			sel := m.serviceSel[ServiceOverview]
-			if sel >= len(items) {
-				sel = len(items) - 1
-			}
-			return "Service checks", "o · m · c", m.listPane(items, sel, leftW, leftRows),
-				m.overviewDetail(items[sel], rightW, rightH)
-		}
-	}
-	return "", "", "", ""
-}
-
-func (m model) devkitPanes(leftW, rightW, rows, rightH int) (string, string, string, string) {
-	action := "/ filter"
-	if m.devkitFilter != "" {
-		action = "filter: " + m.devkitFilter
-	}
-	entries := m.filteredDevkits()
-	if len(entries) == 0 {
-		state := "running"
-		detail := "loading pull requests and GitHub Packages ..."
-		hint := ""
-		if m.devkitErr != nil {
-			state = "fail"
-			detail = m.devkitErr.Error()
-			hint = "configure gh with read:packages, then press r"
-		} else if m.devkitLoaded {
-			state = "warn"
-			detail = "no pull request devkits match"
-			hint = "clear the filter with / or wait for the publisher workflow"
-		}
-		items := []item{{name: "devkits", title: detail, state: state, detail: detail, hint: hint}}
-		return "Pull request devkits", action, m.listPane(items, 0, leftW, rows),
-			m.devkitEmptyDetail(items[0], rightW, rightH)
-	}
-	items := make([]item, len(entries))
-	for i, entry := range entries {
-		state := "pass"
-		if !entry.Current {
-			state = "warn"
-		}
-		meta2 := entry.PRState
-		if entry.Current {
-			meta2 = "current"
-		}
-		items[i] = item{
-			name:   fmt.Sprintf("#%d", entry.PRNumber),
-			mid:    entry.ID,
-			title:  entry.PRTitle,
-			state:  state,
-			detail: entry.Version,
-			meta:   relativeTime(entry.PublishedAt),
-			meta2:  meta2,
-		}
-	}
-	sel := m.sel[TabDevkits]
-	if sel >= len(entries) {
-		sel = len(entries) - 1
-	}
-	return "Pull request devkits", action, m.listPane(items, sel, leftW, rows),
-		m.devkitDetail(entries[sel], rightW, rightH)
-}
-
-func platformSuffix(entry devkit.Entry) string {
-	if entry.Platform == "" {
-		return ""
-	}
-	return "  ·  " + entry.Platform
-}
-
-func (m model) devkitSummary() string {
-	warnings := len(m.devkitResult.Warnings)
-	return fmt.Sprintf("%d published  │  %d warning(s)", len(m.devkitResult.Entries), warnings)
-}
-
-func (m model) devkitEmptyDetail(it item, width, height int) string {
-	var b strings.Builder
-	b.WriteString(detailHeader("▦", "Devkits", it.state, badgeKind(it.state), "", width) + "\n\n")
-	b.WriteString(wrap(it.detail, width) + "\n")
-	if it.hint != "" {
-		b.WriteString("\n" + render.Warn("hint: ") + wrap(it.hint, width-6) + "\n")
-	}
-	if m.devkitFilter != "" {
-		b.WriteString("\nfilter: " + m.devkitFilter + "\n")
-	}
-	lines := []string{}
-	for _, warning := range m.devkitResult.Warnings {
-		lines = append(lines, render.Warn("warning: ")+truncate(warning, width-22))
-	}
-	if m.devkitStatus != "" {
-		lines = append(lines, truncate(m.devkitStatus, width-8))
-	}
-	if len(lines) == 0 {
-		lines = append(lines, render.Muted("nothing published yet"))
-	}
-	b.WriteString("\n" + sectionBox("Packages", "r refresh", lines, width, height))
-	return pinSummary(b.String(), summaryBar([]string{m.devkitSummary()}, width), height)
-}
-
-func (m model) devkitDetail(entry devkit.Entry, width, height int) string {
-	var b strings.Builder
-	right := ""
-	if ago := relativeTime(entry.PublishedAt); ago != "" {
-		right = "◷ " + ago
-	}
-	b.WriteString(detailHeader("▦", fmt.Sprintf("PR #%d · %s", entry.PRNumber, entry.ID),
-		"unmerged code", "warn", right, width) + "\n")
-	if entry.PRTitle != "" {
-		b.WriteString(truncate(entry.PRTitle, width) + "\n")
-	}
-	triples := [][3]string{
-		{"◉", "Author", entry.Author}, {"●", "State", entry.PRState},
-		{"▦", "Version", entry.Version}, {"#", "Commit", entry.Commit},
-	}
-	if entry.HeadCommit != "" {
-		triples = append(triples, [3]string{"→", "Head", truncate(entry.HeadCommit, 24)})
-	}
-	current := "no, superseded"
-	if entry.Current {
-		current = "yes"
-	}
-	triples = append(triples, [3]string{"✓", "Current", current})
-	b.WriteString("\n" + metaGrid(triples, width, height >= 24) + "\n\n")
-
-	lines := []string{
-		"package " + render.Bold(truncate(entry.PackageName, width-18)),
-		"version " + entry.Version + "  ·  base " + entry.BaseVersion,
-		"kind " + entry.Kind + "  ·  " + entry.PackageType + platformSuffix(entry),
-		"author " + entry.Author + "  ·  commit " + entry.Commit,
-	}
-	if entry.Integrity != "" {
-		lines = append(lines, "integrity "+truncate(entry.Integrity, width-20))
-	}
-	if entry.ChecksumSHA256 != "" {
-		lines = append(lines, "sha256 "+truncate(entry.ChecksumSHA256, width-16))
-	}
-	if download, ok := m.downloads[entry.ID+"@"+entry.Version]; ok {
-		lines = append(lines, render.Pass("downloaded")+" "+truncate(download.Path, width-20))
-		lines = append(lines, "sha256 "+truncate(download.ChecksumSHA256, width-16))
-	} else {
-		lines = append(lines, render.Muted("checksum verified before installation"))
-	}
-	for _, warning := range m.devkitResult.Warnings {
-		lines = append(lines, render.Warn("warning: ")+truncate(warning, width-22))
-	}
-	if m.devkitFiltering {
-		lines = append(lines, "filter › "+m.devkitFilterEdit+"▌")
-	} else if m.devkitFilter != "" {
-		lines = append(lines, "filter: "+m.devkitFilter)
-	}
-	if m.devkitStatus != "" {
-		lines = append(lines, truncate(m.devkitStatus, width-8))
-	}
-	b.WriteString(sectionBox("Package", "d download   a download all", lines, width, height))
-	return pinSummary(b.String(), summaryBar([]string{
-		m.devkitSummary(),
-		fmt.Sprintf("PR #%d %s", entry.PRNumber, entry.PRState),
-	}, width), height)
-}
-
-func (m model) extensionPanes(leftW, rightW, rows, rightH int) (string, string, string, string) {
-	if len(m.extensions) == 0 {
-		state := "warn"
-		detail := "no extension manifest found in this directory or extensions/"
-		if !m.extensionsLoaded {
-			state = "running"
-			detail = "scanning extension manifests ..."
-		}
-		items := []item{{name: "extensions", title: detail, state: state, detail: detail,
-			hint: "press n to scaffold one"}}
-		return "Extensions", "n scaffold", m.listPane(items, 0, leftW, rows),
-			m.extensionEmptyDetail(items[0], rightW, rightH)
-	}
-	items := make([]item, len(m.extensions))
-	for i, status := range m.extensions {
-		state, meta2 := "pass", "current"
-		if status.Deprecated {
-			state, meta2 = "warn", "deprecated"
-		}
-		if !status.Supported {
-			state, meta2 = "fail", "unsupported"
-		}
-		items[i] = item{name: status.Manifest.Name, mid: "v" + status.Manifest.Version,
-			title: status.Manifest.Path, state: state,
-			detail: status.Manifest.Version, meta2: meta2}
-	}
-	sel := m.sel[TabExtensions]
-	if sel >= len(m.extensions) {
-		sel = len(m.extensions) - 1
-	}
-	return "Extensions", "n scaffold", m.listPane(items, sel, leftW, rows),
-		m.extensionDetail(m.extensions[sel], rightW, rightH)
-}
-
-func (m model) extensionSummary() string {
-	deprecated := 0
-	for _, status := range m.extensions {
-		if status.Deprecated {
-			deprecated++
-		}
-	}
-	return fmt.Sprintf("%d extension(s)  │  %d deprecated  │  compatibility %d",
-		len(m.extensions), deprecated, extension.CurrentCompatibility)
-}
-
-func (m model) extensionEmptyDetail(it item, width, height int) string {
-	var b strings.Builder
-	b.WriteString(detailHeader("✦", "Extensions", it.state, badgeKind(it.state), "", width) + "\n\n")
-	b.WriteString(wrap(it.detail, width) + "\n\n")
-	b.WriteString(wrap("Manifests declare the extension version, the Aither version it was created or updated against, and the compatibility contract. Deprecated compatibility still loads.", width) + "\n")
-	lines := []string{render.Muted("press n to scaffold an extension")}
-	if m.scaffoldTyping {
-		lines = append(lines, "path › "+m.scaffoldInput+"▌")
-	}
-	if m.extensionStatus != "" {
-		lines = append(lines, truncate(m.extensionStatus, width-8))
-	}
-	for _, err := range m.extensionErrors {
-		lines = append(lines, render.Fail("error: ")+truncate(err, width-14))
-	}
-	b.WriteString("\n" + sectionBox("Manifest", "n scaffold   r rescan", lines, width, height))
-	return pinSummary(b.String(), summaryBar([]string{m.extensionSummary()}, width), height)
-}
-
-func (m model) extensionDetail(status extension.Status, width, height int) string {
-	state := "current"
-	if status.Deprecated {
-		state = "deprecated, still supported"
-	}
-	if !status.Supported {
-		state = "unsupported"
-	}
-	kind, badge := "pass", "current"
-	if status.Deprecated {
-		kind, badge = "warn", "deprecated"
-	}
-	if !status.Supported {
-		kind, badge = "fail", "unsupported"
-	}
-	var b strings.Builder
-	b.WriteString(detailHeader("✦", status.Manifest.Name, badge, kind,
-		"v"+status.Manifest.Version, width) + "\n")
-	b.WriteString(truncate(status.Manifest.Path, width) + "\n\n")
-	b.WriteString(metaGrid([][3]string{
-		{"▦", "Extension", status.Manifest.Version},
-		{"▦", "Aither version", status.Manifest.AitherVersion},
-		{"●", "Compatibility", fmt.Sprint(status.Manifest.Compatibility)},
-		{"●", "Runtime", fmt.Sprint(status.RuntimeCompatibility)},
-		{"→", "Entrypoint", status.Manifest.Entrypoint},
-		{"✓", "State", state},
-	}, width, height >= 24) + "\n\n")
-	lines := []string{
-		"manifest " + truncate(status.Manifest.Path, width-18),
-		"extension version " + status.Manifest.Version +
-			"  ·  Aither " + status.Manifest.AitherVersion,
-		"compatibility " + fmt.Sprint(status.Manifest.Compatibility) +
-			" against runtime " + fmt.Sprint(status.RuntimeCompatibility),
-		"entrypoint " + status.Manifest.Entrypoint + "  ·  " + state,
-	}
-	for _, warning := range status.Warnings {
-		lines = append(lines, render.Warn("warning: ")+truncate(warning, width-22))
-	}
-	if m.scaffoldTyping {
-		lines = append(lines, "path › "+m.scaffoldInput+"▌")
-	}
-	if m.extensionStatus != "" {
-		lines = append(lines, truncate(m.extensionStatus, width-8))
-	}
-	b.WriteString(sectionBox("Manifest", "n scaffold   r rescan", lines, width, height))
-	return pinSummary(b.String(), summaryBar([]string{m.extensionSummary()}, width), height)
-}
-
-// shortenIssue keeps the actionable tail of a long dial error,
-// shortenIssue keeps the actionable tail of a long dial error,
-// which truncation from the left would otherwise hide.
-func shortenIssue(issue string) string {
-	if i := strings.LastIndex(issue, ": "); i >= 0 && len(issue) > 72 {
-		return issue[:strings.Index(issue, ":")+1] + " " + issue[i+2:]
-	}
-	return issue
-}
-
-func badgeKind(state string) string {
-	switch state {
-	case "pass", "warn", "fail":
-		return state
-	case "running":
-		return "accent"
-	default:
-		return "muted"
-	}
-}
-
-func (m model) doctorDetail(sel item, width, height int) string {
-	pass, warn, fail := 0, 0, 0
-	for _, check := range m.checks {
-		switch check.state {
-		case "pass":
-			pass++
-		case "warn":
-			warn++
-		case "fail":
-			fail++
-		}
-	}
-	kind, badge := "pass", "ready"
-	if fail > 0 {
-		kind, badge = "fail", "failing checks"
-	} else if warn > 0 {
-		kind, badge = "warn", "warnings"
-	}
-	if m.doctorRun {
-		kind, badge = "accent", "running"
-	}
-	var b strings.Builder
-	b.WriteString(detailHeader("✚", "Doctor", badge, kind,
-		fmt.Sprintf("%d/%d pass", pass, len(m.checks)), width) + "\n")
-	b.WriteString(truncate("git, gh, Packages access, and service prerequisites", width) + "\n\n")
-	latency := "—"
-	for _, check := range m.checks {
-		if check.name == sel.name && check.latency > 0 {
-			latency = check.latency.Round(time.Millisecond).String()
-		}
-	}
-	b.WriteString(metaGrid([][3]string{
-		{"●", "Selected", sel.name},
-		{"✓", "State", sel.state},
-		{"◷", "Latency", latency},
-		{"▦", "Checks", fmt.Sprint(len(m.checks))},
-	}, width, height >= 24) + "\n\n")
-	lines := []string{}
-	for _, check := range m.checks {
-		lines = append(lines, mark(check.state)+" "+check.name+"  "+
-			render.Muted(truncate(check.detail, width-30)))
-	}
-	if sel.hint != "" && sel.state != "pass" {
-		lines = append(lines, render.Warn("hint: ")+truncate(sel.hint, width-16))
-	}
-	if m.doctorRun {
-		lines = append(lines, render.AccentText("running checks ..."))
-	} else if m.doctorDone {
-		lines = append(lines, render.Muted("press r to rerun"))
-	}
-	b.WriteString(sectionBox("Selected check", "r rerun", lines, width))
-	return pinSummary(b.String(), summaryBar([]string{
-		fmt.Sprintf("%d pass", pass), fmt.Sprintf("%d warn", warn),
-		fmt.Sprintf("%d fail", fail),
-	}, width), height)
-}
-
-func (m model) overviewDetail(sel item, width, height int) string {
-	kind, badge := "fail", "offline"
-	if m.online() {
-		kind, badge = "pass", "online"
-	} else if !m.loaded {
-		kind, badge = "warn", "connecting"
-	}
-	var b strings.Builder
-	b.WriteString(detailHeader("⌁", "aither service", badge, kind,
-		"◷ "+m.pingLabel(), width) + "\n")
-	b.WriteString(truncate(m.client.BaseURL()+" · /healthz ping", width) + "\n\n")
-	states := map[string]string{}
-	for _, check := range m.serviceChecks() {
-		states[check.name] = check.state
-	}
-	for _, it := range m.overviewItems() {
-		if it.state != "skip" || states[it.name] == "" {
-			states[it.name] = it.state
-		}
-	}
-	if height >= 20 {
-		b.WriteString(metaGrid([][3]string{
-			{"●", "Health", states["health"]},
-			{"✓", "Readiness", states["readiness"]},
-			{"◉", "Auth", states["auth"]},
-			{"▦", "Metrics", states["metrics"]},
-		}, width, height >= 26) + "\n\n")
-	}
-	lines := []string{}
-	if m.online() {
-		lines = append(lines, render.Pass("✓")+" service is up, observed live")
-	} else if m.loaded {
-		lines = append(lines, render.Fail("✗")+" service is offline, reconnects on its own")
-	} else {
-		lines = append(lines, "connecting to the service ...")
-	}
-	issues := m.issues()
-	if len(issues) == 0 {
-		lines = append(lines, render.Pass("✓")+" no issues")
-	}
-	for _, issue := range issues {
-		lines = append(lines, render.Warn("!")+" "+truncate(shortenIssue(issue), width-12))
-	}
-	for _, check := range m.serviceChecks() {
-		lines = append(lines, mark(check.state)+" "+check.name+"  "+
-			render.Muted(truncate(check.detail, width-30)))
-	}
-	if m.doctorDone {
-		lines = append(lines, render.Muted("press r to rerun"))
-	}
-	if m.online() && height >= 28 {
-		for _, row := range pingWaveform(m.pings, min(width-4, 72), 5) {
-			b.WriteString(row + "\n")
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString(sectionBox("Health", "r refresh", lines, width, height))
-	summary := []string{"ping " + m.pingLabel()}
-	if m.snapshot.Metrics != nil {
-		summary = append(summary,
-			fmt.Sprintf("%d requests", m.snapshot.Metrics.TotalRequests),
-			fmt.Sprintf("%d errors", m.snapshot.Metrics.ErrorRequests),
-			fmt.Sprintf("%d in flight", m.snapshot.Metrics.InFlight))
-	}
-	return pinSummary(b.String(), summaryBar(summary, width), height)
 }
 
 // pingWaveform draws samples as a dotted trace over a dotted grid.
@@ -2033,130 +1233,6 @@ func pingWaveform(samples []pingSample, cols, rows int) []string {
 	return out
 }
 
-func (m model) metricsPanes(leftW, rightW, rows, rightH int) (string, string, string, string) {
-	metrics := m.snapshot.Metrics
-	if !m.online() || metrics == nil {
-		detail := "metrics unavailable while the service is offline"
-		if m.snapshot.Error != "" {
-			detail = m.snapshot.Error
-		}
-		items := []item{{name: "metrics", title: detail, state: "fail", detail: detail,
-			hint: "start the service or pass --url; polling reconnects automatically"}}
-		var b strings.Builder
-		b.WriteString(detailHeader("⌁", "Metrics", "offline", "fail", "◷ "+m.pingLabel(), rightW) + "\n\n")
-		b.WriteString(wrap(detail, rightW) + "\n\n")
-		b.WriteString(sectionBox("Routes", "r refresh",
-			[]string{render.Warn("hint: ") + truncate(items[0].hint, rightW-16)}, rightW, rightH))
-		right := pinSummary(b.String(), summaryBar([]string{"ping " + m.pingLabel()}, rightW), rightH)
-		return "Routes", "o · m · c", m.listPane(items, 0, leftW, rows), right
-	}
-	items := make([]item, 0, len(metrics.Requests))
-	for _, r := range metrics.Requests {
-		state := "pass"
-		if r.Status >= 500 {
-			state = "fail"
-		} else if r.Status >= 400 {
-			state = "warn"
-		}
-		items = append(items, item{
-			name:  r.Route,
-			mid:   fmt.Sprint(r.Status),
-			title: fmt.Sprintf("%d requests recorded", r.Count),
-			state: state,
-			detail: fmt.Sprintf("%d requests recorded for %s with status %d",
-				r.Count, r.Route, r.Status),
-			meta: fmt.Sprint(r.Count),
-		})
-	}
-	if len(items) == 0 {
-		items = []item{{name: "no requests", title: "the service has not recorded any request yet",
-			state: "skip", detail: "the service has not recorded any request yet"}}
-	}
-	sel := m.serviceSel[ServiceMetrics]
-	if sel >= len(items) {
-		sel = len(items) - 1
-	}
-	var b strings.Builder
-	b.WriteString(detailHeader("⌁", "Metrics", "online", "pass", "◷ "+m.pingLabel(), rightW) + "\n")
-	b.WriteString(truncate(m.client.BaseURL()+" · /metrics", rightW) + "\n\n")
-	b.WriteString(metaGrid([][3]string{
-		{"▦", "Requests", fmt.Sprint(metrics.TotalRequests)},
-		{"✗", "Errors", fmt.Sprint(metrics.ErrorRequests)},
-		{"●", "In flight", fmt.Sprint(metrics.InFlight)},
-		{"!", "Busy rejected", fmt.Sprint(metrics.RejectedBusy)},
-	}, rightW, rightH >= 26) + "\n\n")
-	lines := []string{truncate(items[sel].detail, rightW-8)}
-	for _, op := range metrics.ChatOperations {
-		lines = append(lines, fmt.Sprintf("%s %s  %d", op.Route, op.Result, op.Count))
-	}
-	lines = append(lines, render.Muted("auto-refresh on, r refresh now"))
-	b.WriteString(sectionBox("Routes", "r refresh", lines, rightW, rightH))
-	right := pinSummary(b.String(), summaryBar([]string{
-		fmt.Sprintf("%d requests", metrics.TotalRequests),
-		fmt.Sprintf("%d errors", metrics.ErrorRequests),
-		fmt.Sprintf("%d in flight", metrics.InFlight),
-	}, rightW), rightH)
-	return "Routes", "o · m · c", m.listPane(items, sel, leftW, rows), right
-}
-
-func (m model) chatPanes(leftW, rightW, rows, rightH int) (string, string, string, string) {
-	items := []item{
-		{name: "endpoint", title: "/v1/chat/stream", state: "pass", detail: "streaming chat endpoint", meta: "stream"},
-		{name: "mode", title: "read-only observation", state: "pass", detail: "observes the stream, never configures", meta: "read-only"},
-	}
-	if m.chatBusy {
-		items = append(items, item{name: "stream", title: "answer streaming", state: "running", detail: "streaming", meta: "live"})
-	} else {
-		items = append(items, item{name: "stream", title: "idle", state: "skip", detail: "idle", meta: "idle"})
-	}
-	var lines []string
-	for _, line := range m.chatLines {
-		who := render.AccentText("you")
-		if line.role == "aither" {
-			who = render.Pass("aither")
-		}
-		text := line.text
-		if text == "" && m.chatBusy {
-			text = "…"
-		}
-		for i, part := range strings.Split(wrap(text, rightW-16), "\n") {
-			if i == 0 {
-				lines = append(lines, who+"  "+part)
-			} else {
-				lines = append(lines, "       "+part)
-			}
-		}
-	}
-	if len(lines) == 0 {
-		lines = append(lines, render.Muted("ask something; the answer streams here"))
-	}
-	if m.chatMeta != "" {
-		lines = append(lines, render.Muted(truncate(m.chatMeta, rightW-8)))
-	}
-	// Keep the tail that fits the detail panel.
-	maxLines := rightH - 12
-	if maxLines < 3 {
-		maxLines = 3
-	}
-	if len(lines) > maxLines {
-		lines = lines[len(lines)-maxLines:]
-	}
-	kind, badge := "muted", "idle"
-	if m.chatBusy {
-		kind, badge = "accent", "streaming"
-	}
-	var b strings.Builder
-	b.WriteString(detailHeader("⌁", "Chat", badge, kind, "◷ "+m.pingLabel(), rightW) + "\n")
-	b.WriteString(truncate(m.client.BaseURL()+" · /v1/chat/stream", rightW) + "\n\n")
-	b.WriteString(sectionBox("Stream", "enter type   esc navigate", lines, rightW, rightH))
-	input := render.AccentText("› ") + m.chatInput + render.AccentText("▏")
-	right := pinSummary(b.String(), input+"\n\n"+summaryBar([]string{
-		fmt.Sprintf("%d message(s)", len(m.chatLines)), "ping " + m.pingLabel(),
-	}, rightW), rightH)
-	return "Chat", "o · m · c", m.listPane(items, 0, leftW, rows), right
-}
-
-// Run starts the harness on the given tab.
 func Run(c *client.Client, interval time.Duration, version string, start Tab) error {
 	_, err := tea.NewProgram(NewModel(c, interval, version, start),
 		tea.WithAltScreen()).Run()

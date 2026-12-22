@@ -31,13 +31,6 @@ const Border = "#352b4d"
 // Text is the primary foreground.
 const Text = "#ece9f5"
 
-// AccentTint is the flat purple-gray fill behind the selected row
-// and the active tab.
-const AccentTint = "#2e1a47"
-
-// SurfaceRaised is the fill for chips and the active tab pill.
-const SurfaceRaised = "#241b3a"
-
 var (
 	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(Accent))
 	passStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#22c55e"))
@@ -149,24 +142,22 @@ func SnapshotText(s Snapshot) string {
 // AccentText renders text in the Kaelith purple accent.
 func AccentText(text string) string { return titleStyle.Render(text) }
 
-// Badge renders a status pill: colored text on a flat tinted fill.
-// Kind is one of pass, warn, fail, accent, or muted.
+// Badge renders a status label as colored text. Selection and
+// status never use a filled background in the harness.
 func Badge(text, kind string) string {
-	fg, bg := "#a3a3a3", "#262626"
+	fg := "#a3a3a3"
 	switch kind {
 	case "pass":
-		fg, bg = "#22c55e", "#14291c"
+		fg = "#22c55e"
 	case "warn":
-		fg, bg = "#eab308", "#2e2608"
+		fg = "#eab308"
 	case "fail":
-		fg, bg = "#ef4444", "#331416"
+		fg = "#ef4444"
 	case "accent":
-		fg, bg = Accent, AccentTint
+		fg = Accent
 	}
 	return lipgloss.NewStyle().Bold(true).
-		Foreground(lipgloss.Color(fg)).
-		Background(lipgloss.Color(bg)).
-		Padding(0, 1).Render(text)
+		Foreground(lipgloss.Color(fg)).Render(text)
 }
 
 // Bold renders bold primary text.
@@ -240,17 +231,29 @@ func Panel(title, action, content string, width, height int, focused bool) strin
 	if len(lines) > height-4 {
 		lines = lines[:height-4]
 	}
-	body := SurfaceFill(strings.Join(lines, "\n"))
+	for len(lines) < height-4 {
+		lines = append(lines, "")
+	}
+	lines = append([]string{""}, append(lines, "")...)
+	for i, line := range lines {
+		if lipgloss.Width(line) > innerW {
+			line = lipgloss.NewStyle().MaxWidth(innerW).Render(line)
+		}
+		if pad := innerW - lipgloss.Width(line); pad > 0 {
+			line += strings.Repeat(" ", pad)
+		}
+		lines[i] = SurfaceFill(line)
+	}
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color(border)).
 		Background(lipgloss.Color(Surface)).
-		Padding(1, 2).
+		Padding(0, 2).
 		Width(width - 2).
 		Height(height - 2).
 		MaxWidth(width).
 		MaxHeight(height).
-		Render(body)
+		Render(strings.Join(lines, "\n"))
 }
 
 // PanelContentHeight is the number of content lines a panel of the
