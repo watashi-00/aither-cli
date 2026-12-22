@@ -17,6 +17,7 @@ import (
 	"github.com/watashi-00/aither-cli/internal/client"
 	"github.com/watashi-00/aither-cli/internal/config"
 	"github.com/watashi-00/aither-cli/internal/doctor"
+	"github.com/watashi-00/aither-cli/internal/extension"
 	"github.com/watashi-00/aither-cli/internal/render"
 	"github.com/watashi-00/aither-cli/internal/scaffold"
 	"github.com/watashi-00/aither-cli/internal/tui"
@@ -70,7 +71,7 @@ func rootCmd() *cobra.Command {
 	flags.BoolVar(&cfg.JSON, "json", false, "machine-readable JSON output")
 	flags.BoolVar(&cfg.NoColor, "no-color", false, "disable ANSI color")
 
-	root.AddCommand(doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), extensionCmd(), versionCmd())
+	root.AddCommand(doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), extensionCmd(cfg), versionCmd())
 	return root
 }
 
@@ -207,19 +208,22 @@ func chatCmd(cfg *config.Config) *cobra.Command {
 	}
 }
 
-func extensionCmd() *cobra.Command {
+func extensionCmd(cfg *config.Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "extension",
-		Short: "Work with Aither extensions",
+		Short: "Scaffold and check Aither extensions",
 	}
+	options := scaffold.DefaultOptions()
 	var name string
 	scaffoldCmd := &cobra.Command{
 		Use:   "scaffold PATH",
 		Short: "Create the initial files of an extension",
 		Long: "scaffold creates manifest.lua, init.lua, a LuaRocks rockspec, " +
 			"and test_extension.lua in PATH, which must already exist. " +
-			"It refuses to overwrite any existing file. This writes local " +
-			"files only; it does not contact the service.",
+			"The manifest declares the extension version, the Aither " +
+			"version it was created against, and the compatibility " +
+			"contract. It refuses to overwrite any existing file and " +
+			"never contacts the service.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			directory := args[0]
@@ -227,16 +231,79 @@ func extensionCmd() *cobra.Command {
 			if extensionName == "" {
 				extensionName = scaffold.NameFromPath(directory)
 			}
-			slug, err := scaffold.Write(directory, extensionName)
+			slug, err := scaffold.WriteWithOptions(directory, extensionName, options)
 			if err != nil {
 				return err
 			}
+			if cfg.JSON {
+				return printJSON(map[string]any{
+					"name":           "com.example." + slug,
+					"path":           directory,
+					"version":        options.Version,
+					"aither_version": options.AitherVersion,
+					"compatibility":  options.Compatibility,
+				})
+			}
 			fmt.Printf("Created extension scaffold for com.example.%s in %s\n", slug, directory)
+			fmt.Printf("extension %s · Aither %s · compatibility %d\n",
+				options.Version, options.AitherVersion, options.Compatibility)
 			return nil
 		},
 	}
 	scaffoldCmd.Flags().StringVar(&name, "name", "", "extension name (default: directory name)")
-	cmd.AddCommand(scaffoldCmd)
+	scaffoldCmd.Flags().StringVar(&options.Version, "version", options.Version, "extension version")
+	scaffoldCmd.Flags().StringVar(&options.AitherVersion, "aither-version", options.AitherVersion,
+		"Aither version the extension was created or updated against")
+	scaffoldCmd.Flags().IntVar(&options.Compatibility, "compatibility", options.Compatibility,
+		"extension compatibility contract")
+
+	runtimeCompatibility := extension.CurrentCompatibility
+	checkCmd := &cobra.Command{
+		Use:   "check [PATH]",
+		Short: "Check an extension manifest without executing it",
+		Long: "check reads manifest.lua as data and compares its declared " +
+			"compatibility with the runtime contract. A deprecated " +
+			"extension still loads and exits successfully; only an " +
+			"invalid manifest or a future compatibility contract fails.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := "."
+			if len(args) == 1 {
+				path = args[0]
+			}
+			status, err := extension.CheckPath(path, runtimeCompatibility)
+			if err != nil {
+				return err
+			}
+			if cfg.JSON {
+				if err := printJSON(status); err != nil {
+					return err
+				}
+			} else {
+				state := "current"
+				if status.Deprecated {
+					state = "deprecated, still supported"
+				}
+				if !status.Supported {
+					state = "unsupported"
+				}
+				fmt.Printf("%s %s\n", status.Manifest.Name, status.Manifest.Version)
+				fmt.Printf("Aither %s · compatibility %d · runtime compatibility %d · %s\n",
+					status.Manifest.AitherVersion, status.Manifest.Compatibility,
+					status.RuntimeCompatibility, state)
+				for _, warning := range status.Warnings {
+					fmt.Println(render.Warn("warning: ") + warning)
+				}
+			}
+			if !status.Supported {
+				return fmt.Errorf("extension declares an unsupported compatibility contract")
+			}
+			return nil
+		},
+	}
+	checkCmd.Flags().IntVar(&runtimeCompatibility, "runtime-compatibility", runtimeCompatibility,
+		"runtime compatibility contract to check against")
+	cmd.AddCommand(scaffoldCmd, checkCmd)
 	return cmd
 }
 

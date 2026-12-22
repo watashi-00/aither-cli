@@ -34,6 +34,22 @@ func TestWriteScaffoldsExtensionWithoutOverwriting(t *testing.T) {
 			t.Fatalf("missing %s in %v", want, got)
 		}
 	}
+	manifest, err := os.ReadFile(filepath.Join(directory, "manifest.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`version = "1.0.0"`,
+		`aither_version = "0.7.0"`,
+		`compatibility = 1`,
+	} {
+		if !strings.Contains(string(manifest), want) {
+			t.Fatalf("manifest missing %s:\n%s", want, manifest)
+		}
+	}
+	if strings.Contains(string(manifest), "aither_api") {
+		t.Fatalf("manifest still uses the legacy range:\n%s", manifest)
+	}
 	rockspec, err := os.ReadFile(filepath.Join(directory, "aither-sample-search-1.0.0-1.rockspec"))
 	if err != nil {
 		t.Fatal(err)
