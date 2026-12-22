@@ -151,19 +151,31 @@ func TestHarnessChecksRunInsideServiceAndDoctor(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("Init should start polling and doctor")
 	}
-	// Drive the doctor channel directly: startDoctor was invoked by Init
-	// on a copy, so start it on the model we hold.
+	// Init starts the doctor on a copy of the model; the model Update
+	// holds never saw that copy. Drive the run the same way and feed
+	// its messages to the original model: every check must arrive,
+	// not just the first one.
 	mm := m.(model)
 	doctorCmd := mm.startDoctor()
-	current := tea.Model(mm)
+	current := m
 	for i := 0; i < 30 && doctorCmd != nil; i++ {
-		msg := doctorCmd()
+		msgs := make(chan tea.Msg, 1)
+		go func(cmd tea.Cmd) { msgs <- cmd() }(doctorCmd)
+		var msg tea.Msg
+		select {
+		case msg = <-msgs:
+		case <-time.After(10 * time.Second):
+			t.Fatal("doctor run stalled before finishing")
+		}
 		var next tea.Cmd
 		current, next = current.Update(msg)
 		doctorCmd = next
 		if current.(model).doctorDone {
 			break
 		}
+	}
+	if !current.(model).doctorDone {
+		t.Fatal("doctor run never finished")
 	}
 	current, _ = current.Update(key("down"))
 	current, _ = current.Update(key("down"))

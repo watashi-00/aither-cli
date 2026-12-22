@@ -61,6 +61,12 @@ type snapshotMsg render.Snapshot
 type doctorEventMsg struct {
 	check *doctor.Check
 	done  bool
+	// events is the channel this run reports on. It travels with the
+	// message because Init starts the doctor on a copy of the model,
+	// so the model Update holds never sees the channel startDoctor
+	// stored; waiting on the model field would block on a nil
+	// channel after the first check.
+	events chan doctorEventMsg
 }
 
 type chatEventMsg struct {
@@ -159,10 +165,9 @@ type model struct {
 	loaded   bool
 	pings    []pingSample
 
-	checks       []checkState
-	doctorRun    bool
-	doctorDone   bool
-	doctorEvents chan doctorEventMsg
+	checks     []checkState
+	doctorRun  bool
+	doctorDone bool
 
 	chatInput  string
 	chatTyping bool
@@ -274,16 +279,15 @@ func (m *model) startDoctor() tea.Cmd {
 	m.resetChecks()
 	m.doctorRun = true
 	events := make(chan doctorEventMsg, 16)
-	m.doctorEvents = events
 	c := m.client
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		doctor.RunAll(ctx, c, false, func(check doctor.Check) {
 			cp := check
-			events <- doctorEventMsg{check: &cp}
+			events <- doctorEventMsg{check: &cp, events: events}
 		})
-		events <- doctorEventMsg{done: true}
+		events <- doctorEventMsg{done: true, events: events}
 	}()
 	return waitDoctor(events)
 }
@@ -494,6 +498,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.doctorDone = true
 			return m, nil
 		}
+		m.doctorRun = true
 		for i := range m.checks {
 			if m.checks[i].name == msg.check.Name {
 				m.checks[i] = checkState{
@@ -508,7 +513,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
-		return m, waitDoctor(m.doctorEvents)
+		return m, waitDoctor(msg.events)
 	case chatEventMsg:
 		if msg.done {
 			m.chatBusy = false
