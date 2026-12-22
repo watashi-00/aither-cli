@@ -18,6 +18,7 @@ import (
 	"github.com/watashi-00/aither-cli/internal/config"
 	"github.com/watashi-00/aither-cli/internal/doctor"
 	"github.com/watashi-00/aither-cli/internal/render"
+	"github.com/watashi-00/aither-cli/internal/scaffold"
 	"github.com/watashi-00/aither-cli/internal/tui"
 )
 
@@ -69,7 +70,7 @@ func rootCmd() *cobra.Command {
 	flags.BoolVar(&cfg.JSON, "json", false, "machine-readable JSON output")
 	flags.BoolVar(&cfg.NoColor, "no-color", false, "disable ANSI color")
 
-	root.AddCommand(doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), versionCmd())
+	root.AddCommand(doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), extensionCmd(), versionCmd())
 	return root
 }
 
@@ -204,6 +205,39 @@ func chatCmd(cfg *config.Config) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func extensionCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "extension",
+		Short: "Work with Aither extensions",
+	}
+	var name string
+	scaffoldCmd := &cobra.Command{
+		Use:   "scaffold PATH",
+		Short: "Create the initial files of an extension",
+		Long: "scaffold creates manifest.lua, init.lua, a LuaRocks rockspec, " +
+			"and test_extension.lua in PATH, which must already exist. " +
+			"It refuses to overwrite any existing file. This writes local " +
+			"files only; it does not contact the service.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			directory := args[0]
+			extensionName := name
+			if extensionName == "" {
+				extensionName = scaffold.NameFromPath(directory)
+			}
+			slug, err := scaffold.Write(directory, extensionName)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Created extension scaffold for com.example.%s in %s\n", slug, directory)
+			return nil
+		},
+	}
+	scaffoldCmd.Flags().StringVar(&name, "name", "", "extension name (default: directory name)")
+	cmd.AddCommand(scaffoldCmd)
+	return cmd
 }
 
 func versionCmd() *cobra.Command {

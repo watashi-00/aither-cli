@@ -4,11 +4,14 @@ Observe a running [Aither](https://github.com/watashi-00/Aither) service
 from the terminal: health, readiness, operation metrics, and chat
 streams, with a live dashboard.
 
-The CLI is **read-only by design**. It connects to the service mode and
-receives state and events; it never sends configuration or admin
-requests. Configuration and extension management are a future step,
-after the admin auth design in
+The CLI is **read-only by design** toward the service. It connects to
+the service mode and receives state and events; it never sends
+configuration or admin requests. Configuration and extension
+management over the service are a future step, after the admin auth
+design in
 [watashi-00/Aither#206](https://github.com/watashi-00/Aither/issues/206).
+The one local exception is `aither extension scaffold`, which only
+creates new files on disk and never contacts the service.
 
 ## Quickstart
 
@@ -25,6 +28,7 @@ go build -o aither ./cmd/aither
 ./aither status --plain       # one snapshot, no dashboard
 ./aither status --json        # machine-readable snapshot
 ./aither chat "What is Aither?"
+./aither extension scaffold ./my-extension --name my-extension
 echo "What is Aither?" | ./aither chat --json
 ```
 
