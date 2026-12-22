@@ -33,16 +33,20 @@ type Field struct {
 	Type TypeSpec `json:"type"`
 }
 
-// TypeSpec is a declared type. The scalar types are string, number,
-// and boolean. A table type carries named Fields, an array type the
-// Items type, and a map type the Values type. Optional marks a value
-// that may be absent.
+// TypeSpec is a declared type. The scalar types are string, integer,
+// float, number, and boolean: integer and float are explicit because
+// number is ambiguous in typed languages, and number remains for values
+// that genuinely accept both. A table type carries named Fields, an
+// array type the Items type, and a map type the Values type. Optional
+// marks a value that may be absent. Min and Max bound numeric types.
 type TypeSpec struct {
 	Type     string    `json:"type"`
 	Optional bool      `json:"optional,omitempty"`
 	Fields   []Field   `json:"fields,omitempty"`
 	Items    *TypeSpec `json:"items,omitempty"`
 	Values   *TypeSpec `json:"values,omitempty"`
+	Min      *float64  `json:"min,omitempty"`
+	Max      *float64  `json:"max,omitempty"`
 }
 
 // Summary renders the type compactly, for example
@@ -196,12 +200,12 @@ func parseTypeSpec(value luaValue, context string, depth int) (TypeSpec, error) 
 	switch value.kind {
 	case luaString:
 		switch value.str {
-		case "string", "number", "boolean":
+		case "string", "integer", "float", "number", "boolean":
 			return TypeSpec{Type: value.str}, nil
 		case "table", "array", "map":
 			return TypeSpec{}, fmt.Errorf("%s: type %q needs the table form, for example { type = %q, ... }", context, value.str, value.str)
 		default:
-			return TypeSpec{}, fmt.Errorf("%s: unknown type %q; expected string, number, boolean, table, array, or map", context, value.str)
+			return TypeSpec{}, fmt.Errorf("%s: unknown type %q; expected string, integer, float, number, boolean, table, array, or map", context, value.str)
 		}
 	case luaTable:
 	default:
@@ -214,9 +218,9 @@ func parseTypeSpec(value luaValue, context string, depth int) (TypeSpec, error) 
 	}
 	for _, key := range order {
 		switch key {
-		case "type", "optional", "fields", "items", "values":
+		case "type", "optional", "fields", "items", "values", "min", "max":
 		default:
-			return TypeSpec{}, fmt.Errorf("%s declares unknown key %q; expected type, optional, fields, items, or values", context, key)
+			return TypeSpec{}, fmt.Errorf("%s declares unknown key %q; expected type, optional, fields, items, values, min, or max", context, key)
 		}
 	}
 	typeValue, ok := fields["type"]
@@ -225,15 +229,38 @@ func parseTypeSpec(value luaValue, context string, depth int) (TypeSpec, error) 
 	}
 	spec := TypeSpec{Type: typeValue.str}
 	switch spec.Type {
-	case "string", "number", "boolean", "table", "array", "map":
+	case "string", "integer", "float", "number", "boolean", "table", "array", "map":
 	default:
-		return TypeSpec{}, fmt.Errorf("%s: unknown type %q; expected string, number, boolean, table, array, or map", context, spec.Type)
+		return TypeSpec{}, fmt.Errorf("%s: unknown type %q; expected string, integer, float, number, boolean, table, array, or map", context, spec.Type)
 	}
 	if optional, ok := fields["optional"]; ok {
 		if optional.kind != luaBool {
 			return TypeSpec{}, fmt.Errorf("%s optional must be a boolean", context)
 		}
 		spec.Optional = optional.boolean
+	}
+	for _, bound := range []struct {
+		key    string
+		target **float64
+	}{{"min", &spec.Min}, {"max", &spec.Max}} {
+		value, ok := fields[bound.key]
+		if !ok {
+			continue
+		}
+		if spec.Type != "integer" && spec.Type != "float" && spec.Type != "number" {
+			return TypeSpec{}, fmt.Errorf("%s: min and max apply to numeric types only", context)
+		}
+		if value.kind != luaNumber {
+			return TypeSpec{}, fmt.Errorf("%s %s must be a number", context, bound.key)
+		}
+		if spec.Type == "integer" && value.number != float64(int64(value.number)) {
+			return TypeSpec{}, fmt.Errorf("%s: integer bounds must be whole numbers", context)
+		}
+		boundValue := value.number
+		*bound.target = &boundValue
+	}
+	if spec.Min != nil && spec.Max != nil && *spec.Min > *spec.Max {
+		return TypeSpec{}, fmt.Errorf("%s: min must not exceed max", context)
 	}
 	reject := func(key string) error {
 		if _, present := fields[key]; present {

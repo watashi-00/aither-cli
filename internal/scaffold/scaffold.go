@@ -124,7 +124,14 @@ func WriteWithOptions(directory, name string, options Options) (string, error) {
     end
 }
 `, slug)},
-		{"functions.lua", `return {
+		{"functions.lua", `-- Typed declaration of the operations this extension exposes. The
+-- Runtime validates declared calls at the boundary and SDKs build typed
+-- interfaces from this file automatically. Types: string, integer,
+-- float, number (accepts integer and float), boolean, table with named
+-- fields, array, and map, each optionally optional; numeric types may
+-- declare min and max. Full type table and SDK conversions:
+-- https://github.com/watashi-00/Aither/blob/main/docs/extensions.md
+return {
     run = {
         description = "Run the extension with an optional message.",
         params = {

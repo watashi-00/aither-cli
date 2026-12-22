@@ -105,9 +105,9 @@ func TestParseFunctionsRejectsInvalidDeclarations(t *testing.T) {
 
 func TestParseFunctionsErrorNamesTheFunction(t *testing.T) {
 	_, err := ParseFunctions([]byte(
-		`return { search = { params = { limit = "integer" }, returns = "string" } }`))
+		`return { search = { params = { limit = "int" }, returns = "string" } }`))
 	if err == nil || !strings.Contains(err.Error(), `function "search" params.limit`) ||
-		!strings.Contains(err.Error(), `unknown type "integer"`) {
+		!strings.Contains(err.Error(), `unknown type "int"`) {
 		t.Fatalf("error = %v", err)
 	}
 }
@@ -122,5 +122,25 @@ func TestParseFunctionsAcceptsNumbersAndCommentsInLiteral(t *testing.T) {
 		"};"))
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestParseFunctionsIntegerBounds(t *testing.T) {
+	functions, err := ParseFunctions([]byte(
+		`return { config = { returns = { type = "table", fields = {
+			port = { type = "integer", min = 1, max = 65535 },
+			ratio = { type = "float", optional = true }
+		} } } }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := functions[0].Returns.Fields
+	if fields[0].Type.Min == nil || *fields[0].Type.Min != 1 ||
+		fields[0].Type.Max == nil || *fields[0].Type.Max != 65535 {
+		t.Fatalf("port bounds = %+v", fields[0].Type)
+	}
+	if _, err := ParseFunctions([]byte(
+		`return { run = { params = { n = { type = "integer", min = 1.5 } } } }`)); err == nil {
+		t.Fatal("fractional integer bound should fail")
 	}
 }
