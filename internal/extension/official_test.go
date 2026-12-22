@@ -1,8 +1,12 @@
 package extension
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,16 +18,18 @@ import (
 	"testing"
 )
 
-const officialManifest = `return {
-    name = "io.github.watashi-00.metrics",
-    version = "1.2.0",
+func officialManifest(name, version string) string {
+	return fmt.Sprintf(`return {
+    name = %q,
+    version = %q,
     aither_version = "0.7.0",
     compatibility = 1,
     entrypoint = "init",
     requires = {},
     provides = {}
 }
-`
+`, name, version)
+}
 
 const officialInit = `return {
     initialize = function(runtime, config)
@@ -32,80 +38,238 @@ const officialInit = `return {
 }
 `
 
-func sha256Hex(content string) string {
-	sum := sha256.Sum256([]byte(content))
+const testHeadSHA = "0123456789abcdef0123456789abcdef01234567"
+
+type tarEntry struct {
+	name     string
+	content  string
+	typeflag byte
+	linkname string
+}
+
+func makeTarGz(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	gzipWriter := gzip.NewWriter(&buffer)
+	tarWriter := tar.NewWriter(gzipWriter)
+	for _, entry := range entries {
+		typeflag := entry.typeflag
+		if typeflag == 0 {
+			typeflag = tar.TypeReg
+		}
+		header := &tar.Header{
+			Name: entry.name, Mode: 0o644, Typeflag: typeflag,
+			Linkname: entry.linkname,
+		}
+		if typeflag == tar.TypeReg {
+			header.Size = int64(len(entry.content))
+		}
+		if err := tarWriter.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if typeflag == tar.TypeReg {
+			if _, err := tarWriter.Write([]byte(entry.content)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tarWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
+}
+
+func releaseTarball(t *testing.T, name, version string) []byte {
+	t.Helper()
+	return makeTarGz(t, []tarEntry{
+		{name: "manifest.lua", content: officialManifest("io.github.watashi-00."+name, version)},
+		{name: "init.lua", content: officialInit},
+		{name: "lib/util.lua", content: "return {}\n"},
+	})
+}
+
+func sha256Hex(content []byte) string {
+	sum := sha256.Sum256(content)
 	return hex.EncodeToString(sum[:])
 }
 
-// officialServer serves an index plus the files it references. mutate
-// can corrupt the index or the served files before the server starts.
-func officialServer(t *testing.T, mutate func(index *OfficialIndex, files map[string]string)) *httptest.Server {
-	t.Helper()
-	files := map[string]string{
-		"extensions/metrics/manifest.lua": officialManifest,
-		"extensions/metrics/init.lua":     officialInit,
-		"extensions/metrics/lib/util.lua": "return {}\n",
-	}
-	index := OfficialIndex{Entries: []OfficialEntry{{
-		Name:          "metrics",
-		Package:       "io.github.watashi-00.metrics",
-		Version:       "1.2.0",
-		AitherVersion: "0.7.0",
-		Compatibility: 1,
-		Path:          "extensions/metrics",
-		Files: []OfficialFile{
-			{Path: "extensions/metrics/manifest.lua", SHA256: sha256Hex(officialManifest)},
-			{Path: "extensions/metrics/init.lua", SHA256: sha256Hex(officialInit)},
-			{Path: "extensions/metrics/lib/util.lua", SHA256: sha256Hex("return {}\n")},
+// fakeGitHub serves the slice of the GitHub API and codeload the
+// official client uses. Tests mutate its fields to corrupt assets or
+// drop releases; requests records every path so a test can prove no
+// index.json is ever read.
+type fakeGitHub struct {
+	t        *testing.T
+	server   *httptest.Server
+	releases []fakeRelease
+	// devDirs maps a root directory name to its manifest content.
+	// A directory mapped to nil has no manifest.lua.
+	devDirs  map[string]*string
+	headSHA  string
+	archive  []byte
+	requests []string
+}
+
+type fakeRelease struct {
+	tag    string
+	draft  bool
+	assets map[string][]byte
+}
+
+func (fake *fakeGitHub) addRelease(name, version string) {
+	tarball := releaseTarball(fake.t, name, version)
+	tarballName := fmt.Sprintf("%s-%s.tar.gz", name, version)
+	fake.releases = append(fake.releases, fakeRelease{
+		tag: fmt.Sprintf("%s-v%s", name, version),
+		assets: map[string][]byte{
+			tarballName:             tarball,
+			tarballName + ".sha256": []byte(sha256Hex(tarball) + "  " + tarballName + "\n"),
 		},
-	}}}
-	if mutate != nil {
-		mutate(&index, files)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		relative := strings.TrimPrefix(r.URL.Path, "/")
-		if relative == "index.json" {
-			_ = json.NewEncoder(w).Encode(index)
-			return
+	})
+}
+
+func newFakeGitHub(t *testing.T) *fakeGitHub {
+	t.Helper()
+	fake := &fakeGitHub{t: t, devDirs: map[string]*string{}, headSHA: testHeadSHA}
+	fake.server = httptest.NewServer(http.HandlerFunc(fake.handle))
+	t.Cleanup(fake.server.Close)
+	return fake
+}
+
+func (fake *fakeGitHub) client() *OfficialClient {
+	return NewOfficialClient(fake.server.URL, fake.server.URL)
+}
+
+func (fake *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
+	fake.requests = append(fake.requests, r.URL.Path)
+	repo := "/repos/" + OfficialOwner + "/" + OfficialRepo
+	switch {
+	case r.URL.Path == repo+"/releases":
+		type asset struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
 		}
-		content, ok := files[relative]
-		if !ok {
+		type release struct {
+			TagName string  `json:"tag_name"`
+			Draft   bool    `json:"draft"`
+			Assets  []asset `json:"assets"`
+		}
+		out := []release{}
+		for _, entry := range fake.releases {
+			converted := release{TagName: entry.tag, Draft: entry.draft}
+			for assetName := range entry.assets {
+				converted.Assets = append(converted.Assets, asset{
+					Name: assetName,
+					BrowserDownloadURL: fmt.Sprintf("http://%s/assets/%s/%s",
+						r.Host, entry.tag, assetName),
+				})
+			}
+			out = append(out, converted)
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	case strings.HasPrefix(r.URL.Path, "/assets/"):
+		rest := strings.TrimPrefix(r.URL.Path, "/assets/")
+		tag, assetName, _ := strings.Cut(rest, "/")
+		for _, entry := range fake.releases {
+			if entry.tag != tag {
+				continue
+			}
+			if content, ok := entry.assets[assetName]; ok {
+				_, _ = w.Write(content)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	case r.URL.Path == repo+"/contents":
+		type content struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+			Type string `json:"type"`
+		}
+		out := []content{{Name: "README.md", Path: "README.md", Type: "file"}}
+		for dir := range fake.devDirs {
+			out = append(out, content{Name: dir, Path: dir, Type: "dir"})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	case strings.HasPrefix(r.URL.Path, repo+"/contents/"):
+		rest := strings.TrimPrefix(r.URL.Path, repo+"/contents/")
+		dir, file, _ := strings.Cut(rest, "/")
+		manifest, ok := fake.devDirs[dir]
+		if !ok || file != "manifest.lua" || manifest == nil {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, content)
-	}))
-	t.Cleanup(server.Close)
-	return server
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name": "manifest.lua", "path": rest, "type": "file",
+			"encoding": "base64",
+			"content":  base64.StdEncoding.EncodeToString([]byte(*manifest)),
+		})
+	case r.URL.Path == repo+"/commits/"+OfficialBranch:
+		_ = json.NewEncoder(w).Encode(map[string]any{"sha": fake.headSHA})
+	case r.URL.Path == "/"+OfficialOwner+"/"+OfficialRepo+"/tar.gz/"+fake.headSHA:
+		_, _ = w.Write(fake.archive)
+	default:
+		http.NotFound(w, r)
+	}
 }
 
-func TestOfficialListAndResolve(t *testing.T) {
-	server := officialServer(t, nil)
-	client := NewOfficialClient(server.URL)
-	index, err := client.List(context.Background())
+func (fake *fakeGitHub) assertNoIndex(t *testing.T) {
+	t.Helper()
+	for _, request := range fake.requests {
+		if strings.Contains(request, "index.json") {
+			t.Fatalf("client requested the committed index: %v", fake.requests)
+		}
+	}
+}
+
+func TestOfficialListMergesReleasesAndDevDirectories(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addRelease("metrics", "1.2.0")
+	fake.addRelease("metrics", "1.10.0")
+	fake.addRelease("metrics", "1.9.9")
+	fake.releases = append(fake.releases, fakeRelease{tag: "v9.9.9"}) // not an extension release
+	draft := fakeRelease{tag: "metrics-v2.0.0", draft: true}
+	fake.releases = append(fake.releases, draft)
+	manifest := officialManifest("io.github.watashi-00.tracing", "0.3.0")
+	fake.devDirs["tracing"] = &manifest
+	fake.devDirs["scripts"] = nil // directory without a manifest
+	metricsManifest := officialManifest("io.github.watashi-00.metrics", "1.11.0")
+	fake.devDirs["metrics"] = &metricsManifest
+
+	entries, err := fake.client().List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(index.Entries) != 1 || index.Entries[0].Name != "metrics" ||
-		index.Entries[0].Package != "io.github.watashi-00.metrics" {
-		t.Fatalf("index = %+v", index)
+	if len(entries) != 2 {
+		t.Fatalf("entries = %+v", entries)
 	}
-	entry, err := index.Resolve("metrics")
-	if err != nil || entry.Version != "1.2.0" {
-		t.Fatalf("entry = %+v, err = %v", entry, err)
+	// Highest release wins over older releases, the draft, and the
+	// newer manifest still on main.
+	if entries[0].Name != "metrics" || entries[0].Version != "1.10.0" ||
+		entries[0].Source != "release" || entries[0].Tag != "metrics-v1.10.0" {
+		t.Fatalf("metrics entry = %+v", entries[0])
 	}
-	if _, err := index.Resolve("missing"); err == nil ||
-		!strings.Contains(err.Error(), "available: metrics") {
-		t.Fatalf("resolve missing error = %v", err)
+	if entries[1].Name != "tracing" || entries[1].Version != "0.3.0" ||
+		entries[1].Source != "dev" || entries[1].Tag != "" {
+		t.Fatalf("tracing entry = %+v", entries[1])
 	}
+	fake.assertNoIndex(t)
 }
 
-func TestOfficialInstall(t *testing.T) {
-	server := officialServer(t, nil)
+func TestOfficialInstallRelease(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addRelease("metrics", "1.2.0")
+	fake.addRelease("metrics", "1.10.0")
 	dir := filepath.Join(t.TempDir(), "extensions")
-	result, err := NewOfficialClient(server.URL).Install(context.Background(), "metrics", dir, false)
+	result, err := fake.client().Install(context.Background(), "metrics", dir, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if result.Source != "release" || result.Tag != "metrics-v1.10.0" ||
+		result.Version != "1.10.0" || result.Commit != "" || len(result.SHA256) != 64 {
+		t.Fatalf("result = %+v", result)
 	}
 	if result.Path != filepath.Join(dir, "metrics") {
 		t.Fatalf("path = %s", result.Path)
@@ -118,12 +282,10 @@ func TestOfficialInstall(t *testing.T) {
 	if len(result.Files) != 3 || result.Files[0] != "init.lua" {
 		t.Fatalf("files = %v", result.Files)
 	}
-	if !result.Status.Supported || result.Status.Manifest.Name != "io.github.watashi-00.metrics" {
+	if !result.Status.Supported ||
+		result.Status.Manifest.Name != "io.github.watashi-00.metrics" ||
+		!strings.HasSuffix(result.Status.Manifest.Path, filepath.Join("metrics", "manifest.lua")) {
 		t.Fatalf("status = %+v", result.Status)
-	}
-	if !strings.HasSuffix(result.Status.Manifest.Path,
-		filepath.Join("metrics", "manifest.lua")) {
-		t.Fatalf("manifest path = %s", result.Status.Manifest.Path)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -132,12 +294,14 @@ func TestOfficialInstall(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("staging directory left behind: %v", entries)
 	}
+	fake.assertNoIndex(t)
 }
 
 func TestOfficialInstallRefusesOverwriteWithoutForce(t *testing.T) {
-	server := officialServer(t, nil)
+	fake := newFakeGitHub(t)
+	fake.addRelease("metrics", "1.2.0")
 	dir := t.TempDir()
-	client := NewOfficialClient(server.URL)
+	client := fake.client()
 	if _, err := client.Install(context.Background(), "metrics", dir, false); err != nil {
 		t.Fatal(err)
 	}
@@ -150,39 +314,19 @@ func TestOfficialInstallRefusesOverwriteWithoutForce(t *testing.T) {
 	}
 }
 
-func TestOfficialInstallChecksumMismatchLeavesNothing(t *testing.T) {
-	server := officialServer(t, func(index *OfficialIndex, files map[string]string) {
-		// Corrupt a served file after its checksum was indexed.
-		files["extensions/metrics/init.lua"] = "return { tampered = true }\n"
-	})
+func TestOfficialInstallChecksumMismatchLeavesNothingAndKeepsPrevious(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addRelease("metrics", "1.2.0")
 	dir := filepath.Join(t.TempDir(), "extensions")
-	_, err := NewOfficialClient(server.URL).Install(context.Background(), "metrics", dir, false)
-	if err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
-		t.Fatalf("error = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "metrics")); !os.IsNotExist(err) {
-		t.Fatalf("partial installation left behind, stat err = %v", err)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	client := fake.client()
+	if _, err := client.Install(context.Background(), "metrics", dir, false); err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("staging directory left behind: %v", entries)
-	}
-}
-
-func TestOfficialInstallChecksumMismatchKeepsPreviousWithForce(t *testing.T) {
-	good := officialServer(t, nil)
-	dir := t.TempDir()
-	if _, err := NewOfficialClient(good.URL).Install(context.Background(), "metrics", dir, false); err != nil {
-		t.Fatal(err)
-	}
-	bad := officialServer(t, func(index *OfficialIndex, files map[string]string) {
-		files["extensions/metrics/init.lua"] = "tampered\n"
-	})
-	if _, err := NewOfficialClient(bad.URL).Install(context.Background(), "metrics", dir, true); err == nil {
-		t.Fatal("expected checksum failure")
+	// Corrupt the served tarball after its sidecar was published.
+	fake.releases[0].assets["metrics-1.2.0.tar.gz"] = []byte("tampered")
+	if _, err := client.Install(context.Background(), "metrics", dir, true); err == nil ||
+		!strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Fatalf("forced install error = %v", err)
 	}
 	content, err := os.ReadFile(filepath.Join(dir, "metrics", "init.lua"))
 	if err != nil {
@@ -191,75 +335,264 @@ func TestOfficialInstallChecksumMismatchKeepsPreviousWithForce(t *testing.T) {
 	if string(content) != officialInit {
 		t.Fatalf("previous installation was modified: %q", content)
 	}
+
+	fresh := filepath.Join(t.TempDir(), "extensions")
+	if _, err := client.Install(context.Background(), "metrics", fresh, false); err == nil {
+		t.Fatal("expected checksum failure")
+	}
+	if _, err := os.Stat(filepath.Join(fresh, "metrics")); !os.IsNotExist(err) {
+		t.Fatalf("partial installation left behind, stat err = %v", err)
+	}
+	// The checksum is verified before the target directory is even
+	// created, so fresh either does not exist or is empty.
+	if entries, err := os.ReadDir(fresh); err == nil && len(entries) != 0 {
+		t.Fatalf("staging directory left behind: %v", entries)
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 }
 
-func TestOfficialInstallRejectsTraversal(t *testing.T) {
+func TestOfficialInstallMissingChecksumAsset(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addRelease("metrics", "1.2.0")
+	delete(fake.releases[0].assets, "metrics-1.2.0.tar.gz.sha256")
+	_, err := fake.client().Install(context.Background(), "metrics", t.TempDir(), false)
+	if err == nil || !strings.Contains(err.Error(), "metrics-1.2.0.tar.gz.sha256") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestOfficialInstallRejectsUnsafeTarball(t *testing.T) {
+	manifest := tarEntry{
+		name:    "manifest.lua",
+		content: officialManifest("io.github.watashi-00.metrics", "1.2.0"),
+	}
 	cases := []struct {
-		name   string
-		mutate func(index *OfficialIndex, files map[string]string)
+		name  string
+		entry tarEntry
 	}{
-		{"file escapes entry", func(index *OfficialIndex, files map[string]string) {
-			index.Entries[0].Files = append(index.Entries[0].Files, OfficialFile{
-				Path: "extensions/metrics/../../evil.lua", SHA256: sha256Hex("evil"),
-			})
-		}},
-		{"file outside entry path", func(index *OfficialIndex, files map[string]string) {
-			index.Entries[0].Files = append(index.Entries[0].Files, OfficialFile{
-				Path: "extensions/other/evil.lua", SHA256: sha256Hex("evil"),
-			})
-		}},
-		{"absolute file path", func(index *OfficialIndex, files map[string]string) {
-			index.Entries[0].Files = append(index.Entries[0].Files, OfficialFile{
-				Path: "/etc/evil.lua", SHA256: sha256Hex("evil"),
-			})
-		}},
-		{"entry path traversal", func(index *OfficialIndex, files map[string]string) {
-			index.Entries[0].Path = "../metrics"
-		}},
+		{"traversal", tarEntry{name: "../evil.lua", content: "evil"}},
+		{"nested traversal", tarEntry{name: "lib/../../evil.lua", content: "evil"}},
+		{"absolute path", tarEntry{name: "/tmp/evil.lua", content: "evil"}},
+		{"symlink", tarEntry{name: "link.lua", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"}},
+		{"hardlink", tarEntry{name: "link.lua", typeflag: tar.TypeLink, linkname: "manifest.lua"}},
+		{"duplicate file", tarEntry{name: "manifest.lua", content: manifest.content}},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			server := officialServer(t, test.mutate)
+			fake := newFakeGitHub(t)
+			tarball := makeTarGz(t, []tarEntry{manifest, test.entry})
+			fake.releases = append(fake.releases, fakeRelease{
+				tag: "metrics-v1.2.0",
+				assets: map[string][]byte{
+					"metrics-1.2.0.tar.gz":        tarball,
+					"metrics-1.2.0.tar.gz.sha256": []byte(sha256Hex(tarball) + "\n"),
+				},
+			})
 			dir := t.TempDir()
-			if _, err := NewOfficialClient(server.URL).Install(
-				context.Background(), "metrics", dir, false); err == nil {
-				t.Fatal("expected traversal to be refused")
+			if _, err := fake.client().Install(context.Background(), "metrics", dir, false); err == nil {
+				t.Fatal("expected unsafe tarball to be refused")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "metrics")); !os.IsNotExist(err) {
+				t.Fatalf("installation left behind, stat err = %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "evil.lua")); !os.IsNotExist(err) {
+				t.Fatalf("traversal file written, stat err = %v", err)
+			}
+		})
+	}
+	if _, err := newFakeGitHub(t).client().Install(
+		context.Background(), "../metrics", t.TempDir(), false); err == nil {
+		t.Fatal("expected traversal name to be refused")
+	}
+}
+
+func TestOfficialInstallRejectsManifestMismatch(t *testing.T) {
+	cases := []struct {
+		name     string
+		manifest string
+	}{
+		{"version differs from tag", officialManifest("io.github.watashi-00.metrics", "1.2.1")},
+		{"name differs", officialManifest("io.github.watashi-00.other", "1.2.0")},
+		{"invalid manifest", "return { name = \"io.github.watashi-00.metrics\" }\n"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			fake := newFakeGitHub(t)
+			tarball := makeTarGz(t, []tarEntry{
+				{name: "manifest.lua", content: test.manifest},
+				{name: "init.lua", content: officialInit},
+			})
+			fake.releases = append(fake.releases, fakeRelease{
+				tag: "metrics-v1.2.0",
+				assets: map[string][]byte{
+					"metrics-1.2.0.tar.gz":        tarball,
+					"metrics-1.2.0.tar.gz.sha256": []byte(sha256Hex(tarball) + "\n"),
+				},
+			})
+			dir := t.TempDir()
+			if _, err := fake.client().Install(context.Background(), "metrics", dir, false); err == nil {
+				t.Fatal("expected manifest mismatch to be refused")
 			}
 			if _, err := os.Stat(filepath.Join(dir, "metrics")); !os.IsNotExist(err) {
 				t.Fatalf("installation left behind, stat err = %v", err)
 			}
 		})
 	}
-	dir := t.TempDir()
-	server := officialServer(t, nil)
-	if _, err := NewOfficialClient(server.URL).Install(
-		context.Background(), "../metrics", dir, false); err == nil {
-		t.Fatal("expected traversal name to be refused")
-	}
 }
 
-func TestOfficialInstallRejectsInvalidManifest(t *testing.T) {
-	broken := "return { name = \"io.github.watashi-00.metrics\" }\n"
-	server := officialServer(t, func(index *OfficialIndex, files map[string]string) {
-		files["extensions/metrics/manifest.lua"] = broken
-		index.Entries[0].Files[0].SHA256 = sha256Hex(broken)
+func devArchive(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+	prefix := OfficialRepo + "-" + testHeadSHA + "/"
+	prefixed := []tarEntry{
+		{name: prefix + "README.md", content: "repository readme\n"},
+		{name: prefix + "other/manifest.lua",
+			content: officialManifest("io.github.watashi-00.other", "9.9.9")},
+	}
+	for _, entry := range entries {
+		entry.name = prefix + entry.name
+		prefixed = append(prefixed, entry)
+	}
+	return makeTarGz(t, prefixed)
+}
+
+func TestOfficialInstallDevFallback(t *testing.T) {
+	fake := newFakeGitHub(t)
+	manifest := officialManifest("io.github.watashi-00.metrics", "0.1.0")
+	fake.devDirs["metrics"] = &manifest
+	fake.archive = devArchive(t, []tarEntry{
+		{name: "metrics/manifest.lua", content: manifest},
+		{name: "metrics/init.lua", content: officialInit},
+		{name: "metrics/lib/util.lua", content: "return {}\n"},
+	})
+	dir := filepath.Join(t.TempDir(), "extensions")
+	result, err := fake.client().Install(context.Background(), "metrics", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Source != "dev" || result.Commit != testHeadSHA ||
+		result.Version != "0.1.0" || result.Tag != "" || result.SHA256 != "" {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(result.Files) != 3 {
+		t.Fatalf("files = %v", result.Files)
+	}
+	for _, relative := range []string{"manifest.lua", "init.lua", filepath.Join("lib", "util.lua")} {
+		if _, err := os.Stat(filepath.Join(result.Path, relative)); err != nil {
+			t.Fatalf("installed file %s: %v", relative, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(result.Path, "README.md")); !os.IsNotExist(err) {
+		t.Fatalf("repository file installed, stat err = %v", err)
+	}
+	archivePath := "/" + OfficialOwner + "/" + OfficialRepo + "/tar.gz/" + testHeadSHA
+	found := false
+	for _, request := range fake.requests {
+		if request == archivePath {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("codeload archive of the head commit not requested: %v", fake.requests)
+	}
+	fake.assertNoIndex(t)
+}
+
+func TestOfficialInstallDevFallbackRejectsTraversal(t *testing.T) {
+	fake := newFakeGitHub(t)
+	manifest := officialManifest("io.github.watashi-00.metrics", "0.1.0")
+	fake.devDirs["metrics"] = &manifest
+	fake.archive = devArchive(t, []tarEntry{
+		{name: "metrics/manifest.lua", content: manifest},
+		{name: "metrics/../evil.lua", content: "evil"},
 	})
 	dir := t.TempDir()
-	_, err := NewOfficialClient(server.URL).Install(context.Background(), "metrics", dir, false)
-	if err == nil || !strings.Contains(err.Error(), "manifest") {
-		t.Fatalf("error = %v", err)
+	if _, err := fake.client().Install(context.Background(), "metrics", dir, false); err == nil {
+		t.Fatal("expected traversal to be refused")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "metrics")); !os.IsNotExist(err) {
-		t.Fatalf("invalid installation left behind, stat err = %v", err)
+		t.Fatalf("installation left behind, stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "evil.lua")); !os.IsNotExist(err) {
+		t.Fatalf("traversal file written, stat err = %v", err)
 	}
 }
 
-func TestOfficialBaseURLFromEnv(t *testing.T) {
-	t.Setenv(OfficialBaseURLEnv, "https://example.invalid/extensions/")
-	if got := NewOfficialClient("").BaseURL; got != "https://example.invalid/extensions" {
-		t.Fatalf("base URL = %s", got)
+func TestOfficialInstallNotFound(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addRelease("tracing", "0.3.0")
+	manifest := officialManifest("io.github.watashi-00.metrics", "0.1.0")
+	fake.devDirs["metrics"] = &manifest
+	_, err := fake.client().Install(context.Background(), "missing", t.TempDir(), false)
+	if err == nil || !strings.Contains(err.Error(), "available: metrics, tracing") {
+		t.Fatalf("error = %v", err)
 	}
-	if got := NewOfficialClient("https://example.invalid/flag").BaseURL; got != "https://example.invalid/flag" {
-		t.Fatalf("flag base URL = %s", got)
+	for _, request := range fake.requests {
+		if strings.Contains(request, "/tar.gz/") {
+			t.Fatalf("archive downloaded for a missing extension: %v", fake.requests)
+		}
+	}
+}
+
+func TestOfficialBaseURLsFromEnvAndDefaults(t *testing.T) {
+	t.Setenv(OfficialAPIBaseURLEnv, "https://api.example.invalid/")
+	t.Setenv(OfficialCodeloadBaseURLEnv, "https://codeload.example.invalid/")
+	client := NewOfficialClient("", "")
+	if client.APIBaseURL != "https://api.example.invalid" ||
+		client.CodeloadBaseURL != "https://codeload.example.invalid" {
+		t.Fatalf("client = %+v", client)
+	}
+	client = NewOfficialClient("https://api.example.invalid/flag", "")
+	if client.APIBaseURL != "https://api.example.invalid/flag" {
+		t.Fatalf("flag API base URL = %s", client.APIBaseURL)
+	}
+	t.Setenv(OfficialAPIBaseURLEnv, "")
+	t.Setenv(OfficialCodeloadBaseURLEnv, "")
+	client = NewOfficialClient("", "")
+	if client.APIBaseURL != DefaultOfficialAPIBaseURL ||
+		client.CodeloadBaseURL != DefaultOfficialCodeloadBaseURL {
+		t.Fatalf("default client = %+v", client)
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"1.10.0", "1.9.9", 1},
+		{"1.2.0", "1.2.0", 0},
+		{"1.0.0", "1.0.0-beta.1", 1},
+		{"1.0.0-beta.2", "1.0.0-beta.11", -1},
+		{"1.0.0-beta.11", "1.0.0-beta.2", 1},
+		{"1.0.0-alpha", "1.0.0-alpha.1", -1},
+		{"1.0.0-alpha.1", "1.0.0-alpha.beta", -1},
+		{"1.0.0+build.2", "1.0.0+build.1", 0},
+		{"2.0.0-beta.1", "1.9.9", 1},
+	}
+	for _, test := range cases {
+		if got := compareVersions(test.a, test.b); got != test.want {
+			t.Fatalf("compareVersions(%q, %q) = %d, want %d", test.a, test.b, got, test.want)
+		}
+	}
+}
+
+func TestParseReleaseTag(t *testing.T) {
+	cases := []struct {
+		tag, name, version string
+		ok                 bool
+	}{
+		{"metrics-v1.2.0", "metrics", "1.2.0", true},
+		{"my-extension-v0.1.0-beta.1", "my-extension", "0.1.0-beta.1", true},
+		{"v1.2.0", "", "", false},
+		{"metrics-1.2.0", "", "", false},
+		{"metrics-v1.2", "", "", false},
+		{"../metrics-v1.2.0", "", "", false},
+	}
+	for _, test := range cases {
+		name, version, ok := parseReleaseTag(test.tag)
+		if name != test.name || version != test.version || ok != test.ok {
+			t.Fatalf("parseReleaseTag(%q) = %q, %q, %v", test.tag, name, version, ok)
+		}
 	}
 }

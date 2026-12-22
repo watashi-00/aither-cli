@@ -10,7 +10,7 @@ Service observation is read-only. The CLI never sends configuration
 or admin requests to the service. Local actions are explicit: download
 a selected devkit after checksum verification, scaffold a new
 extension without overwriting files, or install an official extension
-after verifying every indexed file checksum.
+from its GitHub release after checksum verification.
 
 ## Quickstart
 
@@ -70,7 +70,8 @@ reruns the checks.
 | `--plain` | | | styled report without the dashboard |
 | `--json` | | | machine-readable JSON output |
 | `--no-color` | | | disable ANSI color |
-| `--base-url` (extension list/install) | `AITHER_EXTENSIONS_BASE_URL` | official repository raw URL | base URL serving `index.json` and the indexed extension files |
+| `--api-base-url` (extension list/install) | `AITHER_EXTENSIONS_API_BASE_URL` | `https://api.github.com` | GitHub API base URL for official extension discovery |
+| `--codeload-base-url` (extension list/install) | `AITHER_EXTENSIONS_CODELOAD_BASE_URL` | `https://codeload.github.com` | codeload base URL for development snapshot archives |
 
 The service binds loopback by default and requires the `Host` to be
 `localhost`, `127.0.0.1`, or `[::1]` with the exact service port. In
@@ -130,24 +131,36 @@ Docker deployments a bearer token is required unless
   Only an invalid manifest or a future compatibility contract fails.
 - `aither extension list [--official] [--dir extensions]`: without
   `--official`, list the extensions installed under `--dir`, checking
-  each `manifest.lua` without executing it. With `--official`, read
-  `index.json` from the official extension repository
-  (`watashi-00/aither-extensions`) and list each entry's short name,
-  package, version, Aither version, and compatibility. `--json` prints
-  the index document for `--official` and the checked statuses
-  otherwise; plain output is the default.
+  each `manifest.lua` without executing it. With `--official`, discover
+  the extensions of the official repository
+  (`watashi-00/aither-extensions`) from GitHub itself, with no
+  committed index: the highest release per name from the releases API,
+  plus root directories on `main` that hold a `manifest.lua` and have
+  no release yet, marked `dev`. `--json` prints the discovered entries
+  for `--official` and the checked statuses otherwise; plain output is
+  the default.
 - `aither extension install NAME [--dir extensions] [--force]`: resolve
-  the short NAME in the official index, download every indexed file
-  from the repository raw URL, verify each file against its indexed
-  SHA-256, and check the staged manifest with the same rules as
-  `extension check` before moving anything into `<dir>/<name>/`
-  (`manifest.lua`, `init.lua`, and any nested files). A checksum
-  mismatch, a path escaping the extension directory, or an invalid or
+  the short NAME through the GitHub API. A released extension is a
+  release tagged `<name>-v<version>` with assets
+  `<name>-<version>.tar.gz` (`manifest.lua` at the archive root) and
+  `<name>-<version>.tar.gz.sha256`; install picks the highest version,
+  downloads both assets, verifies the tarball SHA-256 before
+  extracting, extracts with traversal, link, and size checks, and
+  checks the staged manifest with the same rules as `extension check`,
+  including that its name and version match the release, before moving
+  anything into `<dir>/<name>/`. When NAME has no release yet, install
+  falls back to a development snapshot: it resolves the head commit of
+  `main` through the API, downloads the codeload archive of that exact
+  commit, extracts `<name>/` from it, and reports the commit. A
+  checksum mismatch, an unsafe archive path, or an invalid or
   unsupported manifest installs nothing and leaves a previous
   installation untouched. An existing `<dir>/<name>` is refused unless
-  `--force` replaces it after the new copy validates. The index base
-  URL defaults to the official repository and can be overridden with
-  `--base-url` or `AITHER_EXTENSIONS_BASE_URL`, for mirrors and tests.
+  `--force` replaces it after the new copy validates. The API and
+  codeload base URLs default to GitHub and can be overridden with
+  `--api-base-url` / `--codeload-base-url` or
+  `AITHER_EXTENSIONS_API_BASE_URL` / `AITHER_EXTENSIONS_CODELOAD_BASE_URL`,
+  for mirrors and tests. `GH_TOKEN` or `GITHUB_TOKEN`, when set, is sent
+  to the API only and raises its rate limit.
 - `aither version`: print the CLI version.
 
 ## Links
