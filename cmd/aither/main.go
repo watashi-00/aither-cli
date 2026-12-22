@@ -207,7 +207,7 @@ func chatCmd(cfg *config.Config) *cobra.Command {
 func extensionCmd(cfg *config.Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "extension",
-		Short: "Scaffold and check Aither extensions",
+		Short: "Scaffold, check, list, and install Aither extensions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return tui.Run(newClient(cfg), 2*time.Second, version, tui.TabExtensions)
@@ -303,7 +303,7 @@ func extensionCmd(cfg *config.Config) *cobra.Command {
 	}
 	checkCmd.Flags().IntVar(&runtimeCompatibility, "runtime-compatibility", runtimeCompatibility,
 		"runtime compatibility contract to check against")
-	cmd.AddCommand(scaffoldCmd, checkCmd)
+	cmd.AddCommand(scaffoldCmd, checkCmd, officialListCmd(cfg), officialInstallCmd(cfg))
 	return cmd
 }
 
