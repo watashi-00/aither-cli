@@ -476,3 +476,67 @@ func TestFilterPopupFiltersLiveAndCancels(t *testing.T) {
 		t.Fatalf("esc should restore previous filter, got %q", got)
 	}
 }
+
+func TestExtensionsTabShowsDeclaredFunctions(t *testing.T) {
+	m := NewModelWithOptions(client.New("http://127.0.0.1:8080", ""), time.Second, "dev",
+		TabExtensions, Options{
+			LoadExtensions: func(dir string) ([]extension.Status, []string) {
+				return []extension.Status{{
+					Manifest: extension.Manifest{
+						Name: "com.example.search", Version: "1.0.0",
+						AitherVersion: "0.7.0", Compatibility: 1,
+						Entrypoint: "init", Functions: "functions",
+						Path: "/tmp/search/manifest.lua",
+					},
+					RuntimeCompatibility: 1, Supported: true,
+					Functions: []extension.FunctionDecl{
+						{
+							Name:        "run",
+							Description: "Run the search.",
+							Params: []extension.Param{{
+								Name: "message",
+								Type: extension.TypeSpec{Type: "string", Optional: true},
+							}},
+							Returns: &extension.TypeSpec{
+								Type: "table",
+								Fields: []extension.Field{{
+									Name: "message",
+									Type: extension.TypeSpec{Type: "string"},
+								}},
+							},
+						},
+						{
+							Name:    "ping",
+							Returns: &extension.TypeSpec{Type: "boolean"},
+						},
+					},
+				}}, nil
+			},
+		})
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	statuses, errors := updated.(model).options.LoadExtensions(".")
+	updated, _ = updated.Update(extensionListMsg{statuses: statuses, errors: errors})
+	frame := updated.View()
+	for _, want := range []string{
+		"Functions",
+		"run(message?: string) -> table{message: string}",
+		"Run the search.",
+		"ping() -> boolean",
+	} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("extensions frame missing %q:\n%s", want, frame)
+		}
+	}
+	// A short panel still fits its frame exactly.
+	updated, _ = updated.Update(tea.WindowSizeMsg{Width: 90, Height: 24})
+	frame = updated.View()
+	lines := strings.Split(strings.TrimSuffix(frame, "\n"), "\n")
+	if len(lines) != 24 {
+		t.Fatalf("short frame has %d lines, want 24:\n%s", len(lines), frame)
+	}
+	for i, line := range lines {
+		if got := lipgloss.Width(line); got > 90 {
+			t.Fatalf("short frame line %d width %d:\n%s", i, got, frame)
+		}
+	}
+}
