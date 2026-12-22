@@ -2,6 +2,8 @@ package extension
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -336,6 +338,39 @@ func tableFields(value luaValue, context string) (map[string]luaValue, []string,
 		order = append(order, entry.key.str)
 	}
 	return fields, order, nil
+}
+
+// loadDeclaredFunctions reads the functions module declared by the
+// manifest, resolved next to manifest.lua. A manifest without a
+// functions field still surfaces a functions.lua sitting next to it,
+// so local and installed extensions show their declaration either
+// way. No declaration at all returns nil without an error; a
+// declared module that is missing or unparsable is an error.
+func (m Manifest) loadDeclaredFunctions() ([]FunctionDecl, error) {
+	if m.Path == "" {
+		return nil, nil
+	}
+	directory := filepath.Dir(m.Path)
+	module := m.Functions
+	if module == "" {
+		if _, err := os.Stat(filepath.Join(directory, "functions.lua")); err != nil {
+			return nil, nil
+		}
+		module = "functions"
+	}
+	path := filepath.Join(directory, filepath.FromSlash(strings.ReplaceAll(module, ".", "/"))+".lua")
+	content, err := os.ReadFile(path)
+	if err != nil {
+		if m.Functions != "" && os.IsNotExist(err) {
+			return nil, fmt.Errorf("manifest declares functions module %q but %s was not found", module, path)
+		}
+		return nil, err
+	}
+	functions, err := ParseFunctions(content)
+	if err != nil {
+		return nil, fmt.Errorf("invalid functions declaration in %s: %w", path, err)
+	}
+	return functions, nil
 }
 
 // --- Lua table literal parser ---

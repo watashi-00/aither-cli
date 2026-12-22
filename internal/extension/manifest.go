@@ -29,6 +29,7 @@ type Manifest struct {
 	AitherVersion string `json:"aither_version,omitempty"`
 	Compatibility int    `json:"compatibility"`
 	Entrypoint    string `json:"entrypoint"`
+	Functions     string `json:"functions,omitempty"`
 	LegacyAPI     string `json:"legacy_aither_api,omitempty"`
 	Path          string `json:"path,omitempty"`
 }
@@ -38,11 +39,12 @@ type Manifest struct {
 // contract they declared is behind the runtime, but deprecation alone
 // never blocks loading.
 type Status struct {
-	Manifest             Manifest `json:"manifest"`
-	RuntimeCompatibility int      `json:"runtime_compatibility"`
-	Deprecated           bool     `json:"deprecated"`
-	Supported            bool     `json:"supported"`
-	Warnings             []string `json:"warnings,omitempty"`
+	Manifest             Manifest       `json:"manifest"`
+	RuntimeCompatibility int            `json:"runtime_compatibility"`
+	Deprecated           bool           `json:"deprecated"`
+	Supported            bool           `json:"supported"`
+	Warnings             []string       `json:"warnings,omitempty"`
+	Functions            []FunctionDecl `json:"functions,omitempty"`
 }
 
 var (
@@ -84,6 +86,7 @@ func Parse(content []byte) (Manifest, error) {
 		AitherVersion: stringsByField["aither_version"],
 		Compatibility: intsByField["compatibility"],
 		Entrypoint:    stringsByField["entrypoint"],
+		Functions:     stringsByField["functions"],
 		LegacyAPI:     stringsByField["aither_api"],
 	}
 	if manifest.Compatibility == 0 && manifest.LegacyAPI != "" {
@@ -120,6 +123,9 @@ func (m Manifest) Validate() error {
 	}
 	if !entrypointPattern.MatchString(m.Entrypoint) {
 		return fmt.Errorf("manifest entrypoint must be a dotted Lua module name")
+	}
+	if m.Functions != "" && !entrypointPattern.MatchString(m.Functions) {
+		return fmt.Errorf("manifest functions must be a dotted Lua module name")
 	}
 	return nil
 }
@@ -198,10 +204,19 @@ func Load(path string) (Manifest, error) {
 }
 
 // CheckPath loads and checks one extension directory or manifest.
+// The typed function declaration, when the manifest declares one or
+// a functions.lua sits next to it, is parsed and validated as part
+// of the check; a missing or invalid declaration fails it.
 func CheckPath(path string, runtimeCompatibility int) (Status, error) {
 	manifest, err := Load(path)
 	if err != nil {
 		return Status{}, err
 	}
-	return manifest.Check(runtimeCompatibility), nil
+	status := manifest.Check(runtimeCompatibility)
+	functions, err := manifest.loadDeclaredFunctions()
+	if err != nil {
+		return Status{}, err
+	}
+	status.Functions = functions
+	return status, nil
 }

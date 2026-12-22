@@ -111,3 +111,85 @@ func TestCheckPath(t *testing.T) {
 		t.Fatalf("status = %+v", status)
 	}
 }
+
+func writeExtension(t *testing.T, manifest string, files map[string]string) string {
+	t.Helper()
+	directory := t.TempDir()
+	if err := os.WriteFile(filepath.Join(directory, "manifest.lua"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return directory
+}
+
+const functionsManifest = `return {
+    name = "com.example.search",
+    version = "1.0.0",
+    aither_version = "0.7.0",
+    compatibility = 1,
+    entrypoint = "init",
+    functions = "functions"
+}
+`
+
+const functionsDeclaration = `return {
+    run = {
+        description = "Run the search.",
+        params = { message = { type = "string", optional = true } },
+        returns = { type = "table", fields = { message = "string" } }
+    }
+}
+`
+
+func TestCheckPathLoadsDeclaredFunctions(t *testing.T) {
+	directory := writeExtension(t, functionsManifest,
+		map[string]string{"functions.lua": functionsDeclaration})
+	status, err := CheckPath(directory, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Manifest.Functions != "functions" || len(status.Functions) != 1 ||
+		status.Functions[0].Signature() != "run(message?: string) -> table{message: string}" {
+		t.Fatalf("status = %+v", status)
+	}
+}
+
+func TestCheckPathSurfacesUndeclaredFunctionsFile(t *testing.T) {
+	manifest := strings.Replace(functionsManifest, "    functions = \"functions\"\n", "", 1)
+	directory := writeExtension(t, manifest,
+		map[string]string{"functions.lua": functionsDeclaration})
+	status, err := CheckPath(directory, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Functions) != 1 {
+		t.Fatalf("functions = %+v", status.Functions)
+	}
+}
+
+func TestCheckPathRejectsMissingOrInvalidFunctions(t *testing.T) {
+	missing := writeExtension(t, functionsManifest, nil)
+	if _, err := CheckPath(missing, 1); err == nil ||
+		!strings.Contains(err.Error(), `functions module "functions"`) {
+		t.Fatalf("missing declaration error = %v", err)
+	}
+	invalid := writeExtension(t, functionsManifest,
+		map[string]string{"functions.lua": `return { run = { returns = "date" } }`})
+	if _, err := CheckPath(invalid, 1); err == nil ||
+		!strings.Contains(err.Error(), "invalid functions declaration") {
+		t.Fatalf("invalid declaration error = %v", err)
+	}
+}
+
+func TestParseRejectsInvalidFunctionsModule(t *testing.T) {
+	manifest := strings.Replace(functionsManifest,
+		`functions = "functions"`, `functions = "../functions"`, 1)
+	if _, err := Parse([]byte(manifest)); err == nil ||
+		!strings.Contains(err.Error(), "manifest functions must be a dotted Lua module name") {
+		t.Fatalf("error = %v", err)
+	}
+}
