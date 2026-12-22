@@ -218,12 +218,13 @@ func extensionCmd(cfg *config.Config) *cobra.Command {
 	scaffoldCmd := &cobra.Command{
 		Use:   "scaffold PATH",
 		Short: "Create the initial files of an extension",
-		Long: "scaffold creates manifest.lua, init.lua, a LuaRocks rockspec, " +
-			"and test_extension.lua in PATH, which must already exist. " +
-			"The manifest declares the extension version, the Aither " +
-			"version it was created against, and the compatibility " +
-			"contract. It refuses to overwrite any existing file and " +
-			"never contacts the service.",
+		Long: "scaffold creates manifest.lua, init.lua, functions.lua, " +
+			"a LuaRocks rockspec, and test_extension.lua in PATH, which " +
+			"must already exist. The manifest declares the extension " +
+			"version, the Aither version it was created against, the " +
+			"compatibility contract, and the functions module holding " +
+			"the typed function declaration. It refuses to overwrite " +
+			"any existing file and never contacts the service.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			directory := args[0]
@@ -242,6 +243,7 @@ func extensionCmd(cfg *config.Config) *cobra.Command {
 					"version":        options.Version,
 					"aither_version": options.AitherVersion,
 					"compatibility":  options.Compatibility,
+					"functions":      "functions",
 				})
 			}
 			fmt.Printf("Created extension scaffold for com.example.%s in %s\n", slug, directory)
@@ -262,9 +264,12 @@ func extensionCmd(cfg *config.Config) *cobra.Command {
 		Use:   "check [PATH]",
 		Short: "Check an extension manifest without executing it",
 		Long: "check reads manifest.lua as data and compares its declared " +
-			"compatibility with the runtime contract. A deprecated " +
+			"compatibility with the runtime contract. The typed function " +
+			"declaration is parsed and validated without executing it, " +
+			"and declared dependencies are reported. A deprecated " +
 			"extension still loads and exits successfully; only an " +
-			"invalid manifest or a future compatibility contract fails.",
+			"invalid manifest, an invalid function declaration, or a " +
+			"future compatibility contract fails.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			path := "."
@@ -294,6 +299,13 @@ func extensionCmd(cfg *config.Config) *cobra.Command {
 				for _, warning := range status.Warnings {
 					fmt.Println(render.Warn("warning: ") + warning)
 				}
+				if len(status.Manifest.Requires) > 0 {
+					fmt.Println("Requires:")
+					for _, requirement := range status.Manifest.Requires {
+						fmt.Printf("  %s\n", requirement.String())
+					}
+				}
+				printDeclaredFunctions(status, "")
 			}
 			if !status.Supported {
 				return fmt.Errorf("extension declares an unsupported compatibility contract")

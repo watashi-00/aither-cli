@@ -123,15 +123,22 @@ Docker deployments a bearer token is required unless
   version, the Aither release it was created or updated against, and
   the extension compatibility contract. Compatibility only moves when
   an existing extension API changes or is removed; adding API does not
-  move it.
+  move it. The scaffold also writes `functions.lua`, the typed
+  declaration of the functions the extension provides, named by the
+  manifest `functions` field.
 - `aither extension check [PATH] [--runtime-compatibility N]`: read
-  `manifest.lua` as data, without executing it. When the runtime
-  compatibility contract passes the declared one, the extension is
-  deprecated but still supported and the command exits successfully.
-  Only an invalid manifest or a future compatibility contract fails.
+  `manifest.lua` as data, without executing it. The typed function
+  declaration in the manifest `functions` module is parsed and
+  validated the same way and reported with the declared
+  `requires` dependencies. When the runtime compatibility contract
+  passes the declared one, the extension is deprecated but still
+  supported and the command exits successfully. Only an invalid
+  manifest, an invalid function declaration, or a future
+  compatibility contract fails.
 - `aither extension list [--official] [--dir extensions]`: without
   `--official`, list the extensions installed under `--dir`, checking
-  each `manifest.lua` without executing it. With `--official`, discover
+  each `manifest.lua` and function declaration without executing
+  them and reporting the declared functions. With `--official`, discover
   the extensions of the official repository
   (`watashi-00/aither-extensions`) from GitHub itself, with no
   committed index: the highest release per name from the releases API,
