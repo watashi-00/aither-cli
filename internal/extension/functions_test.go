@@ -1,0 +1,126 @@
+package extension
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestParseFunctionsDeclaration(t *testing.T) {
+	functions, err := ParseFunctions([]byte(`-- Typed declaration, parsed as data.
+return {
+    run = {
+        description = "Run \"now\"\nplease",
+        params = {
+            message = { type = "string", optional = true },
+            count = "number",
+            verbose = "boolean",
+            tags = { type = "array", items = "string" },
+            labels = { type = "map", values = { type = "number", optional = true } },
+            target = {
+                type = "table",
+                fields = {
+                    id = "string",
+                    weight = { type = "number", optional = true },
+                },
+            },
+        },
+        returns = {
+            type = "table",
+            fields = { message = "string", ok = "boolean" },
+        },
+    },
+    ['ping'] = {
+        description = [[Check liveness]],
+        returns = "boolean",
+    },
+}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(functions) != 2 || functions[0].Name != "run" || functions[1].Name != "ping" {
+		t.Fatalf("functions = %+v", functions)
+	}
+	run := functions[0]
+	if run.Description != "Run \"now\"\nplease" {
+		t.Fatalf("description = %q", run.Description)
+	}
+	if len(run.Params) != 6 || run.Params[0].Name != "message" || !run.Params[0].Type.Optional {
+		t.Fatalf("params = %+v", run.Params)
+	}
+	want := "run(message?: string, count: number, verbose: boolean, " +
+		"tags: array<string>, labels: map<number?>, " +
+		"target: table{id: string, weight?: number}) -> " +
+		"table{message: string, ok: boolean}"
+	if got := run.Signature(); got != want {
+		t.Fatalf("signature = %q, want %q", got, want)
+	}
+	if got := functions[1].Signature(); got != "ping() -> boolean" {
+		t.Fatalf("signature = %q", got)
+	}
+	if functions[1].Description != "Check liveness" {
+		t.Fatalf("description = %q", functions[1].Description)
+	}
+}
+
+func TestParseFunctionsRejectsInvalidDeclarations(t *testing.T) {
+	cases := map[string]string{
+		"empty":               `return {}`,
+		"not a table":         `return "run"`,
+		"trailing content":    `return {} print("x")`,
+		"executes nothing":    `return { run = { returns = compute() } }`,
+		"identifier value":    `return { run = { returns = string } }`,
+		"bad function name":   `return { ["bad-name"] = { returns = "string" } }`,
+		"positional function": `return { { returns = "string" } }`,
+		"duplicate function": `return {
+			run = { returns = "string" },
+			run = { returns = "number" },
+		}`,
+		"unknown function key": `return { run = { returns = "string", async = true } }`,
+		"missing returns":      `return { run = { params = {} } }`,
+		"description not text": `return { run = { description = 3, returns = "string" } }`,
+		"positional param":     `return { run = { params = { "string" }, returns = "string" } }`,
+		"unknown type":         `return { run = { returns = "date" } }`,
+		"shorthand table":      `return { run = { returns = "table" } }`,
+		"shorthand array":      `return { run = { params = { xs = "array" }, returns = "string" } }`,
+		"type table no type":   `return { run = { returns = { optional = true } } }`,
+		"unknown type key":     `return { run = { returns = { type = "string", format = "uuid" } } }`,
+		"optional not bool":    `return { run = { returns = { type = "string", optional = "yes" } } }`,
+		"array without items":  `return { run = { returns = { type = "array" } } }`,
+		"map without values":   `return { run = { returns = { type = "map" } } }`,
+		"fields on scalar":     `return { run = { returns = { type = "string", fields = {} } } }`,
+		"items on table":       `return { run = { returns = { type = "table", items = "string" } } }`,
+		"bad field name":       `return { run = { returns = { type = "table", fields = { ["a-b"] = "string" } } } }`,
+		"unterminated string":  `return { run = { description = "oops, returns = "string" } }`,
+		"unterminated table":   `return { run = { returns = "string" }`,
+		"missing separator":    `return { run = { returns = "string" } ping = { returns = "string" } }`,
+		"bad escape":           `return { run = { description = "bad \q", returns = "string" } }`,
+	}
+	for name, content := range cases {
+		if _, err := ParseFunctions([]byte(content)); err == nil {
+			t.Fatalf("%s: ParseFunctions should fail", name)
+		}
+	}
+}
+
+func TestParseFunctionsErrorNamesTheFunction(t *testing.T) {
+	_, err := ParseFunctions([]byte(
+		`return { search = { params = { limit = "integer" }, returns = "string" } }`))
+	if err == nil || !strings.Contains(err.Error(), `function "search" params.limit`) ||
+		!strings.Contains(err.Error(), `unknown type "integer"`) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestParseFunctionsAcceptsNumbersAndCommentsInLiteral(t *testing.T) {
+	// Numbers and booleans are valid literal values even where the
+	// declaration schema later rejects them; comments and semicolons
+	// are table syntax, not content.
+	_, err := ParseFunctions([]byte("return {\n" +
+		"  -- a comment\n" +
+		"  run = { description = 'x'; returns = { type = \"array\"; items = \"number\" } };\n" +
+		"};"))
+	if err != nil {
+		t.Fatal(err)
+	}
+}
