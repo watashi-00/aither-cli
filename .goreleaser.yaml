@@ -26,3 +26,48 @@ archives:
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 checksum:
   name_template: checksums.txt
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "^ci:"
+      - "Merge pull request"
+      - "Merge branch"
+  groups:
+    - title: Features
+      regexp: "^feat(\\(.+\\))?:"
+      order: 0
+    - title: Bug fixes
+      regexp: "^fix(\\(.+\\))?:"
+      order: 1
+    - title: Other changes
+      order: 999
+release:
+  header: |
+    The development CLI for [Aither](https://github.com/watashi-00/Aither): pull request devkits from GitHub Packages, extension scaffolding, compatibility checks and official extension installs, service observation, and doctor checks for git, gh, and the service.
+
+    ## Install
+
+    Download the archive for your platform, verify it against `checksums.txt`, extract it, and put `aither` on your `PATH`.
+
+    | Platform | Archive |
+    | --- | --- |
+    | Linux amd64 | `aither_{{ .Version }}_linux_amd64.tar.gz` |
+    | Linux arm64 | `aither_{{ .Version }}_linux_arm64.tar.gz` |
+    | macOS Apple Silicon | `aither_{{ .Version }}_darwin_arm64.tar.gz` |
+    | macOS Intel | `aither_{{ .Version }}_darwin_amd64.tar.gz` |
+    | Windows amd64 | `aither_{{ .Version }}_windows_amd64.zip` |
+    | Windows arm64 | `aither_{{ .Version }}_windows_arm64.zip` |
+
+    ```sh
+    curl -LO https://github.com/watashi-00/aither-cli/releases/download/v{{ .Version }}/aither_{{ .Version }}_linux_amd64.tar.gz
+    curl -LO https://github.com/watashi-00/aither-cli/releases/download/v{{ .Version }}/checksums.txt
+    sha256sum --ignore-missing -c checksums.txt
+    tar -xzf aither_{{ .Version }}_linux_amd64.tar.gz
+    ./aither version
+    ```
+
+    On macOS, verify with `shasum -a 256` against the line for your archive in `checksums.txt`. Windows archives are zip files containing `aither.exe`.

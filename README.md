@@ -12,11 +12,41 @@ a selected devkit after checksum verification, scaffold a new
 extension without overwriting files, or install an official extension
 from its GitHub release after checksum verification.
 
-## Quickstart
+## Install
+
+Download the archive for your platform from the
+[latest release](https://github.com/watashi-00/aither-cli/releases/latest),
+verify it against `checksums.txt`, extract it, and put `aither` on
+your `PATH`. Archives are named `aither_<version>_<os>_<arch>`:
+`linux`, `darwin`, and `windows` for `amd64` and `arm64`, as
+`.tar.gz` except Windows, which is `.zip`.
 
 ```sh
-go build -o aither ./cmd/aither
+# Linux amd64 example; replace the version and platform as needed.
+curl -LO https://github.com/watashi-00/aither-cli/releases/download/v0.1.0/aither_0.1.0_linux_amd64.tar.gz
+curl -LO https://github.com/watashi-00/aither-cli/releases/download/v0.1.0/checksums.txt
+sha256sum --ignore-missing -c checksums.txt
+tar -xzf aither_0.1.0_linux_amd64.tar.gz
+./aither version
+```
 
+On macOS, verify with `shasum -a 256` against the line for your
+archive in `checksums.txt`.
+
+Building from source needs Go, at the version in `go.mod`:
+
+```sh
+git clone https://github.com/watashi-00/aither-cli
+cd aither-cli
+go build -o aither ./cmd/aither
+```
+
+## Quickstart
+
+With `aither` on your `PATH`, or `./aither` from the directory that
+holds the binary:
+
+```sh
 # Open the development harness on Devkits.
 ./aither
 
