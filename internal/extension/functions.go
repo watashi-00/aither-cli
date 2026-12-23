@@ -575,20 +575,10 @@ func (p *luaParser) parseValue(depth int) (luaValue, error) {
 	switch c := p.source[p.pos]; {
 	case c == '{':
 		return p.parseTable(depth)
-	case c == '"' || c == '\'':
-		text, err := p.parseQuotedString()
+	case c == '"' || c == '\'' || c == '[':
+		text, err := p.parseStringLiteral()
 		if err != nil {
 			return luaValue{}, err
-		}
-		return luaValue{kind: luaString, str: text}, nil
-	case c == '[':
-		level, ok := p.longBracketLevel()
-		if !ok {
-			return luaValue{}, p.errorf("unexpected '[', expected a value")
-		}
-		text, closed := p.readLongBracket(level)
-		if !closed {
-			return luaValue{}, p.errorf("unterminated long string")
 		}
 		return luaValue{kind: luaString, str: text}, nil
 	case c == '-' || c == '.' || (c >= '0' && c <= '9'):
@@ -610,6 +600,46 @@ func (p *luaParser) parseValue(depth int) (luaValue, error) {
 			}
 		}
 		return luaValue{}, p.errorf("unexpected character %q, expected a value", string(c))
+	}
+}
+
+// parseStringLiteral reads one string literal, allowing Lua
+// concatenation of string literals with .. so long descriptions can
+// wrap across lines. Only literals concatenate; identifiers and calls
+// stay rejected.
+func (p *luaParser) parseStringLiteral() (string, error) {
+	var text strings.Builder
+	for {
+		p.skipSpace()
+		if p.pos >= len(p.source) {
+			return "", p.errorf("unexpected end of input, expected a string")
+		}
+		switch c := p.source[p.pos]; {
+		case c == '"' || c == '\'':
+			part, err := p.parseQuotedString()
+			if err != nil {
+				return "", err
+			}
+			text.WriteString(part)
+		case c == '[':
+			level, ok := p.longBracketLevel()
+			if !ok {
+				return "", p.errorf("unexpected '[', expected a value")
+			}
+			part, closed := p.readLongBracket(level)
+			if !closed {
+				return "", p.errorf("unterminated long string")
+			}
+			text.WriteString(part)
+		default:
+			return "", p.errorf("expected a string literal after '..'")
+		}
+		p.skipSpace()
+		if p.pos+1 < len(p.source) && p.source[p.pos:p.pos+2] == ".." {
+			p.pos += 2
+			continue
+		}
+		return text.String(), nil
 	}
 }
 

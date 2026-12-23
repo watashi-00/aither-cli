@@ -169,3 +169,22 @@ func TestParseFunctionsExplicitTypeName(t *testing.T) {
 		t.Fatalf("signature = %q", got)
 	}
 }
+
+func TestParseFunctionsConcatenatedDescription(t *testing.T) {
+	functions, err := ParseFunctions([]byte(`return {
+		render = {
+			description = "Render the aggregated metrics as Prometheus text "
+				.. "exposition for the host application to serve.",
+			params = {},
+			returns = "string"
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Render the aggregated metrics as Prometheus text " +
+		"exposition for the host application to serve."
+	if functions[0].Description != want {
+		t.Fatalf("description = %q, want %q", functions[0].Description, want)
+	}
+}
