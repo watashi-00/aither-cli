@@ -144,3 +144,28 @@ func TestParseFunctionsIntegerBounds(t *testing.T) {
 		t.Fatal("fractional integer bound should fail")
 	}
 }
+
+func TestParseFunctionsExplicitTypeName(t *testing.T) {
+	functions, err := ParseFunctions([]byte(`return {
+		record = {
+			params = {
+				cost = {
+					type = "table",
+					name = "EventCost",
+					fields = { amount = "float" }
+				}
+			},
+			returns = "boolean"
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost := functions[0].Params[0].Type
+	if cost.Name != "EventCost" {
+		t.Fatalf("explicit name = %q, want EventCost", cost.Name)
+	}
+	if got := functions[0].Signature(); got != "record(cost: EventCost) -> boolean" {
+		t.Fatalf("signature = %q", got)
+	}
+}

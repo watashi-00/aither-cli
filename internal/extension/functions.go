@@ -39,6 +39,8 @@ type Field struct {
 // that genuinely accept both. A table type carries named Fields, an
 // array type the Items type, and a map type the Values type. Optional
 // marks a value that may be absent. Min and Max bound numeric types.
+// Name is the explicit generated type name of a table type, overriding
+// the field name the SDKs would otherwise use.
 type TypeSpec struct {
 	Type     string    `json:"type"`
 	Optional bool      `json:"optional,omitempty"`
@@ -47,6 +49,7 @@ type TypeSpec struct {
 	Values   *TypeSpec `json:"values,omitempty"`
 	Min      *float64  `json:"min,omitempty"`
 	Max      *float64  `json:"max,omitempty"`
+	Name     string    `json:"name,omitempty"`
 }
 
 // Summary renders the type compactly, for example
@@ -55,6 +58,10 @@ func (t TypeSpec) Summary() string {
 	var summary string
 	switch t.Type {
 	case "table":
+		if t.Name != "" {
+			summary = t.Name
+			break
+		}
 		if len(t.Fields) == 0 {
 			summary = "table"
 			break
@@ -218,9 +225,9 @@ func parseTypeSpec(value luaValue, context string, depth int) (TypeSpec, error) 
 	}
 	for _, key := range order {
 		switch key {
-		case "type", "optional", "fields", "items", "values", "min", "max":
+		case "type", "optional", "fields", "items", "values", "min", "max", "name":
 		default:
-			return TypeSpec{}, fmt.Errorf("%s declares unknown key %q; expected type, optional, fields, items, values, min, or max", context, key)
+			return TypeSpec{}, fmt.Errorf("%s declares unknown key %q; expected type, optional, fields, items, values, min, max, or name", context, key)
 		}
 	}
 	typeValue, ok := fields["type"]
@@ -258,6 +265,13 @@ func parseTypeSpec(value luaValue, context string, depth int) (TypeSpec, error) 
 		}
 		boundValue := value.number
 		*bound.target = &boundValue
+	}
+	if name, ok := fields["name"]; ok {
+		if spec.Type != "table" || name.kind != luaString ||
+			!identifierPattern.MatchString(name.str) {
+			return TypeSpec{}, fmt.Errorf("%s: name must be an identifier on a table type", context)
+		}
+		spec.Name = name.str
 	}
 	if spec.Min != nil && spec.Max != nil && *spec.Min > *spec.Max {
 		return TypeSpec{}, fmt.Errorf("%s: min must not exceed max", context)
