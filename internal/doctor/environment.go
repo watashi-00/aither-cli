@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -130,6 +131,14 @@ func runEnvironment(ctx context.Context, run CommandRunner, onCheck func(Check))
 			Name: "packages access", State: Pass,
 			Detail: "read:packages scope present for GitHub Packages devkits",
 		})
+	} else if os.Getenv("GH_TOKEN") != "" || os.Getenv("GITHUB_TOKEN") != "" {
+		// Devkit downloads prefer the environment token over the gh
+		// account, so refreshing gh would not change what they use.
+		add(Check{
+			Name: "packages access", State: Warn,
+			Detail: "GH_TOKEN or GITHUB_TOKEN is set and will be used for GitHub Packages; its read:packages scope was not verified",
+			Hint:   "make sure the environment token is a classic token with read:packages",
+		})
 	} else {
 		add(Check{
 			Name: "packages access", State: Warn,
@@ -155,36 +164,51 @@ func parseGHAuth(output string) (ghAuthEntry, bool) {
 	if err := json.Unmarshal([]byte(output), &payload); err != nil {
 		return ghAuthEntry{}, false
 	}
-	entries := payload.Hosts["github.com"]
-	for _, entry := range entries {
+	for _, entry := range payload.Hosts["github.com"] {
 		if entry.Active {
 			return entry, true
 		}
-	}
-	if len(entries) > 0 {
-		return entries[0], true
 	}
 	return ghAuthEntry{}, false
 }
 
 func parseGHAuthText(output string) (ghAuthEntry, bool) {
-	var entry ghAuthEntry
+	var entries []ghAuthEntry
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.Contains(line, "Logged in to github.com account ") {
 			rest := strings.SplitN(line, "Logged in to github.com account ", 2)[1]
 			fields := strings.Fields(rest)
 			if len(fields) > 0 {
-				entry.Login = fields[0]
-				entry.State = "success"
-				entry.Active = true
+				entries = append(entries, ghAuthEntry{
+					Login: fields[0], State: "success",
+				})
 			}
+			continue
+		}
+		if len(entries) == 0 {
+			continue
+		}
+		current := &entries[len(entries)-1]
+		if strings.Contains(line, "Active account:") {
+			current.Active = strings.Contains(line, "true")
 		}
 		if strings.Contains(line, "Token scopes:") {
-			entry.Scopes = strings.TrimSpace(strings.SplitN(line, "Token scopes:", 2)[1])
+			current.Scopes = strings.TrimSpace(strings.SplitN(line, "Token scopes:", 2)[1])
 		}
 	}
-	return entry, entry.Login != ""
+	for _, entry := range entries {
+		if entry.Active {
+			return entry, true
+		}
+	}
+	if len(entries) == 1 {
+		// Very old gh releases do not print the active marker; a
+		// single logged-in account is the active one.
+		entries[0].Active = true
+		return entries[0], true
+	}
+	return ghAuthEntry{}, false
 }
 
 func hasScope(scopes, want string) bool {

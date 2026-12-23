@@ -38,8 +38,10 @@ go build -o aither ./cmd/aither
 ```
 
 The harness has four tabs: **Devkits**, **Extensions**, **Service**,
-and **Doctor**. Navigate with arrows or `j`/`k`, switch tabs with
-`tab`, `shift+tab`, or `1` to `4`, `?` opens help, and `q` quits.
+and **Doctor**. Navigate with arrows or `j`/`k`, page with
+`pgup`/`pgdown`, jump with `home`/`end` or `g`/`G`, switch tabs with
+`tab`, `shift+tab`, left/right, `h`/`l`, or `1` to `4`, `?` opens
+help, and `q` or `esc` quits.
 
 Devkits lists recent pull requests and published GitHub Packages
 versions. `/` filters by pull request, version, author, title, or
@@ -49,17 +51,17 @@ shows author, commit, package, and integrity, and warns that pull
 request devkits are unmerged code.
 
 Extensions scans the current directory and `extensions/*/manifest.lua`.
-`n` scaffolds a new extension. A deprecated compatibility contract
-still loads and is shown as a warning, not a failure. Official
-extensions install from the command line by short name, as below.
+`n` scaffolds a new extension, creating the typed path when needed.
+A deprecated compatibility contract still loads and is shown as a
+warning, not a failure. Official extensions install from the command line by short name, as below.
 
 Service groups the previous **Overview**, **Metrics**, and **Chat**
 views under `o`, `m`, and `c`. Offline is a state inside the interface,
 not an exit. Chat starts in navigation mode; `enter` or `i` starts
 typing, `enter` sends, and `esc` returns to navigation.
 
-Doctor checks git, gh, GitHub Packages access, and the service. `r`
-reruns the checks.
+Doctor checks git, gh, the `read:packages` scope used for GitHub
+Packages, and the service. `r` reruns the checks.
 
 ## Configuration
 
@@ -85,24 +87,26 @@ Docker deployments a bearer token is required unless
   Packages, joined with pull request title, author, state, and head
   commit. A version such as `0.7.0-pr.270.abcdef012345` names the base
   release, pull request, and commit it was built from.
-- `aither devkit download [ID...|--all] --pr N [--version TEXT]`:
+- `aither devkit download [ID...|--all] [--pr N] [--version TEXT]`:
   download one devkit, several, or every published devkit for the
   selection. Pull request devkits are unmerged code, so the CLI shows
   author and commit first, verifies npm integrity or the Maven SHA-256
   sidecar, verifies metadata embedded in the artifact, and records the
   verified SHA-256 in `metadata.json` next to the file.
 - `aither devkit retention`: dry run of the cleanup policy. Keep the
-  newest build per devkit for open pull requests, mark superseded
-  builds after 7 days, and mark the last build of a closed or merged
-  pull request after 14 days. It never deletes. The full publishing
-  contract is in [docs/devkits.md](docs/devkits.md).
+  newest build per devkit for open pull requests, mark a superseded
+  build 7 days after the build that superseded it, and mark the last
+  build of a closed or merged pull request 14 days after publication.
+  It always plans over the full catalog and never deletes. The full
+  publishing contract is in [docs/devkits.md](docs/devkits.md).
 - `aither doctor [--deep] [--tui]`: development prerequisites first, then the
   service. Git must be installed with `user.name` and `user.email`
   configured, and `gh` must be installed and authenticated to
   github.com; contributing to Aither assumes both. The doctor also
   warns when the active gh token lacks the `read:packages` scope used
-  by GitHub Packages devkits. Service checks cover reachability,
-  health, readiness, auth, and metrics, each with latency and a fix
+  by GitHub Packages devkits, or when an environment token will be
+  used instead and its scope cannot be verified locally. Service
+  checks cover reachability, health, readiness, auth, and metrics, each with latency and a fix
   hint. Exit code is non-zero when an essential check fails. Readiness
   problems warn without failing, since the service is up but a provider
   is not.
@@ -110,6 +114,8 @@ Docker deployments a bearer token is required unless
   on Devkits. `--plain` and `--json` list devkits instead.
 - `aither status [--interval 2s]`: open Service, grouping Overview,
   Metrics, and Chat. It polls `/healthz`, `/readyz`, and `/metrics`.
+  Scriptable `--plain` and `--json` snapshots exit non-zero when the
+  service is unreachable or `/healthz` does not answer OK.
   The service exposes request counters by route and status, chat
   operation counters, an in-flight gauge, and busy rejections. It
   exposes no latency histogram or uptime, so the CLI does not invent
@@ -127,9 +133,10 @@ Docker deployments a bearer token is required unless
   declaration of the functions the extension provides, named by the
   manifest `functions` field.
 - `aither extension check [PATH] [--runtime-compatibility N]`: read
-  `manifest.lua` as data, without executing it. The typed function
-  declaration in the manifest `functions` module is parsed and
-  validated the same way and reported with the declared
+  `manifest.lua` as a Lua table literal, without executing it, and
+  require the declared entrypoint module to exist beside it. The
+  typed function declaration in the manifest `functions` module is
+  parsed and validated the same way and reported with the declared
   `requires` dependencies. When the runtime compatibility contract
   passes the declared one, the extension is deprecated but still
   supported and the command exits successfully. Only an invalid
@@ -138,11 +145,13 @@ Docker deployments a bearer token is required unless
 - `aither extension list [--official] [--dir extensions]`: without
   `--official`, list the extensions installed under `--dir`, checking
   each `manifest.lua` and function declaration without executing
-  them and reporting the declared functions. With `--official`, discover
+  them and reporting the declared functions. Invalid installed
+  extensions are reported beside the valid ones and make the command
+  exit non-zero. With `--official`, discover
   the extensions of the official repository
   (`watashi-00/aither-extensions`) from GitHub itself, with no
-  committed index: the highest release per name from the releases API,
-  plus root directories on `main` that hold a `manifest.lua` and have
+  committed index: the highest stable release per name from the
+  releases API, plus root directories on `main` that hold a `manifest.lua` and have
   no release yet, marked `dev`. `--json` prints the discovered entries
   for `--official` and the checked statuses otherwise; plain output is
   the default.
@@ -150,8 +159,9 @@ Docker deployments a bearer token is required unless
   the short NAME through the GitHub API. A released extension is a
   release tagged `<name>-v<version>` with assets
   `<name>-<version>.tar.gz` (`manifest.lua` at the archive root) and
-  `<name>-<version>.tar.gz.sha256`; install picks the highest version,
-  downloads both assets, verifies the tarball SHA-256 before
+  `<name>-<version>.tar.gz.sha256`; install picks the highest stable
+  version compatible with the runtime contract, downloads both
+  assets, verifies the tarball SHA-256 before
   extracting, extracts with traversal, link, and size checks, and
   checks the staged manifest with the same rules as `extension check`,
   including that its name and version match the release, before moving
@@ -161,7 +171,12 @@ Docker deployments a bearer token is required unless
   commit, extracts `<name>/` from it, and reports the commit. A
   checksum mismatch, an unsafe archive path, or an invalid or
   unsupported manifest installs nothing and leaves a previous
-  installation untouched. An existing `<dir>/<name>` is refused unless
+  installation untouched. Dependencies declared in the manifest
+  `requires` list resolve recursively from the same official
+  repository, by final name segment, and install before the extension
+  that requires them; a satisfying installed dependency is kept, and
+  a missing, incompatible, or cyclic dependency installs nothing.
+  An existing `<dir>/<name>` is refused unless
   `--force` replaces it after the new copy validates. The API and
   codeload base URLs default to GitHub and can be overridden with
   `--api-base-url` / `--codeload-base-url` or

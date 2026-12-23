@@ -98,7 +98,7 @@ func TestParseManifestRequiresRejectsInvalidEntries(t *testing.T) {
 	duplicate := strings.Replace(base, "%s",
 		"{},\n    requires = {}", 1)
 	if _, err := Parse([]byte(duplicate)); err == nil ||
-		!strings.Contains(err.Error(), "more than once") {
+		!strings.Contains(err.Error(), "duplicate key") {
 		t.Fatalf("duplicate requires error = %v", err)
 	}
 }

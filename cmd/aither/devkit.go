@@ -61,7 +61,7 @@ func devkitCmd(cfg *config.Config) *cobra.Command {
 	}
 	addDevkitFilterFlags(listCmd, &filter)
 
-	downloadFilter := devkit.Filter{State: "all", Limit: 100}
+	downloadFilter := devkit.Filter{State: "all"}
 	var directory string
 	var all, force bool
 	downloadCmd := &cobra.Command{
@@ -123,13 +123,13 @@ func devkitCmd(cfg *config.Config) *cobra.Command {
 			return nil
 		},
 	}
-	addDevkitFilterFlags(downloadCmd, &downloadFilter)
+	addDevkitSelectionFlags(downloadCmd, &downloadFilter)
 	downloadCmd.Flags().StringVar(&directory, "dir", ".aither/devkits",
 		"directory that receives pr-<number>/<version>/<id>")
 	downloadCmd.Flags().BoolVar(&all, "all", false, "download every published devkit in the selection")
 	downloadCmd.Flags().BoolVar(&force, "force", false, "replace an already downloaded artifact")
 
-	retentionFilter := devkit.Filter{State: "all", Limit: 500}
+	retentionFilter := devkit.Filter{State: "all"}
 	retentionCmd := &cobra.Command{
 		Use:   "retention",
 		Short: "Show devkit versions the retention policy would delete",
@@ -166,10 +166,15 @@ func devkitCmd(cfg *config.Config) *cobra.Command {
 			return nil
 		},
 	}
-	addDevkitFilterFlags(retentionCmd, &retentionFilter)
 
 	cmd.AddCommand(listCmd, downloadCmd, retentionCmd)
 	return cmd
+}
+
+func addDevkitSelectionFlags(cmd *cobra.Command, filter *devkit.Filter) {
+	cmd.Flags().IntVar(&filter.PR, "pr", 0, "only this pull request number")
+	cmd.Flags().StringVar(&filter.Version, "version", "",
+		"only versions containing this text, such as 0.7.0 or pr.270")
 }
 
 func addDevkitFilterFlags(cmd *cobra.Command, filter *devkit.Filter) {

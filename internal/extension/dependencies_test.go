@@ -317,3 +317,53 @@ func TestOfficialInstallInvalidInstalledDependencyNeedsForce(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOfficialInstallFallsBackToCompatibleDependencyVersion(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
+	fake.addReleaseManifest("metrics", "2.0.0", manifestWith(
+		"io.github.watashi-00.metrics", "2.0.0", 99))
+	fake.addReleaseManifest("metrics", "1.0.0", manifestWith(
+		"io.github.watashi-00.metrics", "1.0.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Dependencies) != 1 || result.Dependencies[0].Version != "1.0.0" {
+		t.Fatalf("dependencies = %+v", result.Dependencies)
+	}
+}
+
+func TestOfficialListPrefersStableReleaseOverPrerelease(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addRelease("metrics", "1.0.0")
+	fake.addRelease("metrics", "2.0.0-beta.1")
+	entries, err := fake.client().List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Version != "1.0.0" {
+		t.Fatalf("entries = %+v", entries)
+	}
+}
+
+func TestOfficialInstallFallsBackToCompatiblePrerelease(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
+	fake.addReleaseManifest("metrics", "2.0.0", manifestWith(
+		"io.github.watashi-00.metrics", "2.0.0", 99))
+	fake.addReleaseManifest("metrics", "1.5.0-beta.1", manifestWith(
+		"io.github.watashi-00.metrics", "1.5.0-beta.1", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Dependencies) != 1 ||
+		result.Dependencies[0].Version != "1.5.0-beta.1" {
+		t.Fatalf("dependencies = %+v", result.Dependencies)
+	}
+}

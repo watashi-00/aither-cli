@@ -19,8 +19,15 @@ import (
 	"time"
 )
 
-func TestParseAndFormatVersion(t *testing.T) {
-	version := FormatVersion("0.7.0", 270, "ABCDEF0123456789")
+func formatVersion(base string, pr int, commit string) string {
+	if len(commit) > 12 {
+		commit = commit[:12]
+	}
+	return fmt.Sprintf("%s-pr.%d.%s", base, pr, strings.ToLower(commit))
+}
+
+func TestParseVersion(t *testing.T) {
+	version := formatVersion("0.7.0", 270, "ABCDEF0123456789")
 	if version != "0.7.0-pr.270.abcdef012345" {
 		t.Fatalf("version = %q", version)
 	}
@@ -40,7 +47,7 @@ func npmTarball(t *testing.T, metadata Metadata) []byte {
 	tarWriter := tar.NewWriter(gzipWriter)
 	payload, err := json.Marshal(map[string]any{
 		"name":         "@watashi-00/aither-devkit-js-linux-x64",
-		"version":      FormatVersion(metadata.BaseVersion, metadata.PRNumber, metadata.Commit),
+		"version":      formatVersion(metadata.BaseVersion, metadata.PRNumber, metadata.Commit),
 		"aitherDevkit": metadata,
 	})
 	if err != nil {
@@ -82,7 +89,7 @@ func javaJar(t *testing.T, metadata Metadata) []byte {
 
 func TestListAndDownloadDevkits(t *testing.T) {
 	commit := "abcdef0123456789"
-	version := FormatVersion("0.7.0", 270, commit)
+	version := formatVersion("0.7.0", 270, commit)
 	jsMetadata := Metadata{
 		ID: "js-linux-x64", Kind: "js", Platform: "linux-x64",
 		BaseVersion: "0.7.0", PRNumber: 270, Commit: commit, Author: "watashi-00",
@@ -183,7 +190,7 @@ func TestListAndDownloadDevkits(t *testing.T) {
 
 func TestDownloadRejectsChecksumMismatch(t *testing.T) {
 	commit := "abcdef0123456789"
-	version := FormatVersion("0.7.0", 270, commit)
+	version := formatVersion("0.7.0", 270, commit)
 	metadata := Metadata{
 		ID: "java", Kind: "java", BaseVersion: "0.7.0",
 		PRNumber: 270, Commit: commit, Author: "watashi-00",
@@ -196,7 +203,7 @@ func TestDownloadRejectsChecksumMismatch(t *testing.T) {
 		_, _ = w.Write(jar)
 	})
 	mux.HandleFunc(jarPath+".sha256", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, strings.Repeat("0", 64)+"  file.jar\n")
+		fmt.Fprintf(w, "%s  aither-devkit-java-%s.jar\n", strings.Repeat("0", 64), version)
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -219,13 +226,45 @@ func TestDownloadRejectsChecksumMismatch(t *testing.T) {
 func TestRetentionPlan(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	entries := []Entry{
-		{ID: "java", PRNumber: 1, PRState: "open", PublishedAt: now.Add(-24 * time.Hour)},
 		{ID: "java", PRNumber: 1, PRState: "open", PublishedAt: now.Add(-8 * 24 * time.Hour)},
+		{ID: "java", PRNumber: 1, PRState: "open", PublishedAt: now.Add(-9 * 24 * time.Hour)},
 		{ID: "java", PRNumber: 2, PRState: "merged", PublishedAt: now.Add(-15 * 24 * time.Hour)},
 		{ID: "java", PRNumber: 3, PRState: "open", PublishedAt: now.Add(-30 * 24 * time.Hour)},
 	}
 	candidates := RetentionPlan(entries, now)
 	if len(candidates) != 2 {
 		t.Fatalf("candidates = %+v", candidates)
+	}
+}
+
+func TestFilterStateAndSelectLatestByPublication(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	entries := []Entry{
+		{ID: "java", PRNumber: 2, PRState: "open", Version: "older-pr", PublishedAt: now},
+		{ID: "java", PRNumber: 3, PRState: "merged", Version: "newer-pr", PublishedAt: now.Add(-time.Hour)},
+		{ID: "java", PRNumber: 4, Version: "unknown", PublishedAt: now},
+	}
+	if (Filter{State: "open"}).matches(entries[1]) ||
+		(Filter{State: "open"}).matches(entries[2]) ||
+		!(Filter{State: "closed"}).matches(entries[1]) {
+		t.Fatal("state filter does not match pull request state")
+	}
+	selected, err := SelectLatest(entries[:2], []string{"java"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected[0].Version != "older-pr" {
+		t.Fatalf("selected = %+v, want most recently published", selected)
+	}
+}
+
+func TestRetentionSupersededClockStartsAtNewerBuild(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	entries := []Entry{
+		{ID: "java", PRNumber: 1, PRState: "open", Version: "new", PublishedAt: now.Add(-24 * time.Hour)},
+		{ID: "java", PRNumber: 1, PRState: "open", Version: "old", PublishedAt: now.Add(-8 * 24 * time.Hour)},
+	}
+	if candidates := RetentionPlan(entries, now); len(candidates) != 0 {
+		t.Fatalf("candidates = %+v, want none until the newer build is 7 days old", candidates)
 	}
 }

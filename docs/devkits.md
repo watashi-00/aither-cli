@@ -57,7 +57,8 @@ npm artifacts carry it as `aitherDevkit` in `package/package.json`.
 The Java artifact carries it as `aither-devkit.json` at the jar root.
 The CLI rejects an artifact whose embedded id, kind, platform, base
 version, pull request, commit, or author does not match the selected
-package version.
+package version. For npm it also rejects a tarball whose
+`package.json` name or version is not the selected package version.
 
 ## Checksums
 
@@ -72,8 +73,9 @@ aither-devkit-java-0.7.0-pr.270.abcdef012345.jar
 aither-devkit-java-0.7.0-pr.270.abcdef012345.jar.sha256
 ```
 
-The sidecar contains the lowercase SHA-256 hex digest, optionally
-followed by whitespace and the file name.
+The sidecar contains the SHA-256 hex digest, optionally followed by
+whitespace and the file name; when a file name is present it must name
+the selected jar.
 
 Installed files land under:
 
@@ -109,20 +111,26 @@ aither devkit retention
 `--version` matches a substring of the full package version, so a base
 release, `pr.270`, or a commit prefix all filter the same listing.
 `--query` matches pull request title, author, devkit id, and commit.
+`--state closed` includes merged pull requests. Listing follows the
+GitHub pagination for pull requests, packages, and package versions,
+so filters see the full catalog before `--limit` is applied.
+Download selection is by `--pr` and `--version` only, and the newest
+matching build is the most recently published one.
 
 ## Retention policy
 
 Package versions are not kept forever:
 
 - keep the newest build per devkit for an open pull request;
-- delete a superseded build 7 days after a newer build of the same
-  devkit and pull request exists;
+- delete a superseded build 7 days after the build that superseded it
+  was published;
 - delete the last build of a closed or merged pull request 14 days
   after it was published;
 - never treat a release version as a pull request devkit.
 
-`aither devkit retention` is the dry run for this policy. It lists
-candidates and reasons and never deletes. Deletion belongs to a
-maintainer workflow with `delete:packages`, because GitHub limits
+`aither devkit retention` is the dry run for this policy. It always
+plans over the full catalog, lists candidates and reasons, and never
+deletes. Deletion belongs to a maintainer workflow
+with `delete:packages`, because GitHub limits
 deletion of public package versions with many downloads and keeps a
 30 day restore window.

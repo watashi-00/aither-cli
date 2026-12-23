@@ -103,6 +103,9 @@ func TestCheckPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "manifest.lua"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(directory, "init.lua"), []byte("return {}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	status, err := CheckPath(directory, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +120,11 @@ func writeExtension(t *testing.T, manifest string, files map[string]string) stri
 	directory := t.TempDir()
 	if err := os.WriteFile(filepath.Join(directory, "manifest.lua"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := files["init.lua"]; !ok {
+		if err := os.WriteFile(filepath.Join(directory, "init.lua"), []byte("return {}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0o644); err != nil {
@@ -191,5 +199,53 @@ func TestParseRejectsInvalidFunctionsModule(t *testing.T) {
 	if _, err := Parse([]byte(manifest)); err == nil ||
 		!strings.Contains(err.Error(), "manifest functions must be a dotted Lua module name") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestParseManifestTableLiteral(t *testing.T) {
+	manifest, err := Parse([]byte(
+		`return { name = 'com.example.inline', version = "1.0.0", ` +
+			`aither_version = "0.7.0", compatibility = 1, entrypoint = "init" }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Name != "com.example.inline" {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+	for name, content := range map[string]string{
+		"nested fields do not satisfy the manifest": `return {
+			metadata = { name = "com.example.nested", version = "9.9.9" },
+			aither_version = "0.7.0", compatibility = 1, entrypoint = "init"
+		}`,
+		"computed field": `return {
+			name = compute_name(), version = "1.0.0",
+			aither_version = "0.7.0", compatibility = 1, entrypoint = "init"
+		}`,
+		"commented requires is not a second list": "--[[\nrequires = {}\n]]\n" + `return {
+			name = "com.example.real", version = "1.0.0",
+			aither_version = "0.7.0", compatibility = 1, entrypoint = "init",
+			requires = { "dev..metrics" }
+		}`,
+		"fractional compatibility": `return {
+			name = "com.example.real", version = "1.0.0",
+			aither_version = "0.7.0", compatibility = 1.5, entrypoint = "init"
+		}`,
+	} {
+		if _, err := Parse([]byte(content)); err == nil {
+			t.Fatalf("%s: Parse should fail", name)
+		}
+	}
+}
+
+func TestCheckPathRejectsMissingEntrypoint(t *testing.T) {
+	directory := writeExtension(t, functionsManifest, map[string]string{
+		"functions.lua": functionsDeclaration,
+	})
+	if err := os.Remove(filepath.Join(directory, "init.lua")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckPath(directory, 1); err == nil ||
+		!strings.Contains(err.Error(), `entrypoint module "init"`) {
+		t.Fatalf("missing entrypoint error = %v", err)
 	}
 }

@@ -112,7 +112,21 @@ func TestNameFromPath(t *testing.T) {
 	if got := NameFromPath("extensions/sample-search/"); got != "sample-search" {
 		t.Fatalf("NameFromPath = %q", got)
 	}
-	if got := NameFromPath("."); got != "aither-extension" {
-		t.Fatalf("NameFromPath(.) = %q", got)
+	directory := t.TempDir()
+	if got := NameFromPath(directory); got != filepath.Base(directory) {
+		t.Fatalf("NameFromPath(%q) = %q", directory, got)
+	}
+	if got := NameFromPath(filepath.Join(directory, "child", "..")); got != filepath.Base(directory) {
+		t.Fatalf("NameFromPath(parent) = %q", got)
+	}
+}
+
+func TestWriteCreatesTargetDirectory(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "extensions", "new-extension")
+	if _, err := Write(directory, "new-extension"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, "manifest.lua")); err != nil {
+		t.Fatal(err)
 	}
 }

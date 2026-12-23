@@ -94,10 +94,25 @@ func (c *Client) request(ctx context.Context, rawURL, accept string) (*http.Resp
 	}
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "aither-cli")
-	if token := c.token(ctx); token != "" {
+	// Registry metadata names the tarball URL. Only send the
+	// GitHub Packages token to the configured GitHub hosts, never
+	// to an arbitrary host named by that metadata.
+	if token := c.token(ctx); token != "" && c.trustedHost(req.URL) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	return c.httpClient().Do(req)
+}
+
+func (c *Client) trustedHost(target *url.URL) bool {
+	for _, base := range []string{c.APIBase, c.NPMRegistry, c.MavenRegistry} {
+		parsed, err := url.Parse(base)
+		if err == nil && parsed.Host != "" &&
+			strings.EqualFold(parsed.Host, target.Host) &&
+			(target.Scheme == "https" || target.Scheme == parsed.Scheme) {
+			return true
+		}
+	}
+	return false
 }
 
 func readAPIError(resp *http.Response) error {
@@ -156,7 +171,7 @@ func (p githubPullRequest) convert() PullRequest {
 		HeadRef: p.Head.Ref, UpdatedAt: p.UpdatedAt,
 	}
 	if p.MergedAt != nil {
-		out.MergedAt = *p.MergedAt
+		out.MergedAt = p.MergedAt
 		out.State = "merged"
 	}
 	return out
@@ -170,22 +185,27 @@ func (c *Client) pullRequests(ctx context.Context, filter Filter) ([]PullRequest
 	if state != "open" && state != "closed" && state != "all" {
 		return nil, fmt.Errorf("state must be open, closed, or all")
 	}
-	endpoint := fmt.Sprintf("%s/repos/%s/%s/pulls?state=%s&sort=updated&direction=desc&per_page=100",
-		strings.TrimRight(c.APIBase, "/"), url.PathEscape(c.Owner),
-		url.PathEscape(c.Repository), url.QueryEscape(state))
-	var raw []githubPullRequest
-	if err := c.getJSON(ctx, endpoint, &raw); err != nil {
-		return nil, err
-	}
-	pulls := make([]PullRequest, 0, len(raw))
+	var pulls []PullRequest
 	seen := map[int]bool{}
-	for _, pull := range raw {
-		converted := pull.convert()
-		pulls = append(pulls, converted)
-		seen[converted.Number] = true
+	for page := 1; ; page++ {
+		endpoint := fmt.Sprintf("%s/repos/%s/%s/pulls?state=%s&sort=updated&direction=desc&per_page=100&page=%d",
+			strings.TrimRight(c.APIBase, "/"), url.PathEscape(c.Owner),
+			url.PathEscape(c.Repository), url.QueryEscape(state), page)
+		var raw []githubPullRequest
+		if err := c.getJSON(ctx, endpoint, &raw); err != nil {
+			return nil, err
+		}
+		for _, pull := range raw {
+			converted := pull.convert()
+			pulls = append(pulls, converted)
+			seen[converted.Number] = true
+		}
+		if len(raw) < 100 {
+			break
+		}
 	}
 	if filter.PR > 0 && !seen[filter.PR] {
-		endpoint = fmt.Sprintf("%s/repos/%s/%s/pulls/%d",
+		endpoint := fmt.Sprintf("%s/repos/%s/%s/pulls/%d",
 			strings.TrimRight(c.APIBase, "/"), url.PathEscape(c.Owner),
 			url.PathEscape(c.Repository), filter.PR)
 		var pull githubPullRequest
@@ -214,7 +234,7 @@ type githubPackageVersion struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func packageMatches(catalog CatalogEntry, pkg githubPackage) bool {
+func (c *Client) packageMatches(catalog CatalogEntry, pkg githubPackage) bool {
 	if pkg.PackageType != catalog.PackageType {
 		return false
 	}
@@ -223,7 +243,7 @@ func packageMatches(catalog CatalogEntry, pkg githubPackage) bool {
 		// @watashi-00/aither-devkit-js-linux-x64 lists as
 		// aither-devkit-js-linux-x64. Accept both shapes.
 		return pkg.Name == catalog.PackageName ||
-			"@"+DefaultOwner+"/"+pkg.Name == catalog.PackageName
+			"@"+c.Owner+"/"+pkg.Name == catalog.PackageName
 	}
 	// The Maven registry names packages from group and artifact. Accept
 	// both separators GitHub has used and keep the returned name for
@@ -236,6 +256,12 @@ func packageMatches(catalog CatalogEntry, pkg githubPackage) bool {
 // versions. A package namespace that does not exist yet is a warning,
 // because the publisher side can land after the client.
 func (c *Client) List(ctx context.Context, filter Filter) (Result, error) {
+	if filter.PR < 0 {
+		return Result{}, fmt.Errorf("pull request number must be positive")
+	}
+	if filter.Limit < 0 {
+		return Result{}, fmt.Errorf("limit must not be negative")
+	}
 	pulls, err := c.pullRequests(ctx, filter)
 	if err != nil {
 		return Result{}, err
@@ -248,25 +274,30 @@ func (c *Client) List(ctx context.Context, filter Filter) (Result, error) {
 	packagesByCatalog := map[string]githubPackage{}
 	var warnings []string
 	for _, packageType := range []string{"npm", "maven"} {
-		endpoint := fmt.Sprintf("%s/users/%s/packages?package_type=%s&per_page=100",
-			strings.TrimRight(c.APIBase, "/"), url.PathEscape(c.Owner), packageType)
-		var packages []githubPackage
-		if err := c.getJSON(ctx, endpoint, &packages); err != nil {
-			if apiErr, ok := err.(*APIError); ok && apiErr.Status == http.StatusNotFound {
-				warnings = append(warnings,
-					fmt.Sprintf("no %s packages published for %s yet", packageType, c.Owner))
-				continue
-			}
-			return Result{}, err
-		}
-		for _, catalog := range Catalog() {
-			if catalog.PackageType != packageType {
-				continue
-			}
-			for _, pkg := range packages {
-				if packageMatches(catalog, pkg) {
-					packagesByCatalog[catalog.ID] = pkg
+		for page := 1; ; page++ {
+			endpoint := fmt.Sprintf("%s/users/%s/packages?package_type=%s&per_page=100&page=%d",
+				strings.TrimRight(c.APIBase, "/"), url.PathEscape(c.Owner), packageType, page)
+			var packages []githubPackage
+			if err := c.getJSON(ctx, endpoint, &packages); err != nil {
+				if apiErr, ok := err.(*APIError); ok && apiErr.Status == http.StatusNotFound {
+					warnings = append(warnings,
+						fmt.Sprintf("no %s packages published for %s yet", packageType, c.Owner))
+					break
 				}
+				return Result{}, err
+			}
+			for _, catalog := range Catalog() {
+				if catalog.PackageType != packageType {
+					continue
+				}
+				for _, pkg := range packages {
+					if c.packageMatches(catalog, pkg) {
+						packagesByCatalog[catalog.ID] = pkg
+					}
+				}
+			}
+			if len(packages) < 100 {
+				break
 			}
 		}
 	}
@@ -279,17 +310,24 @@ func (c *Client) List(ctx context.Context, filter Filter) (Result, error) {
 				fmt.Sprintf("devkit %s is not published to GitHub Packages yet", catalog.ID))
 			continue
 		}
-		endpoint := fmt.Sprintf("%s/users/%s/packages/%s/%s/versions?per_page=100",
-			strings.TrimRight(c.APIBase, "/"), url.PathEscape(c.Owner),
-			catalog.PackageType, url.PathEscape(pkg.Name))
 		var versions []githubPackageVersion
-		if err := c.getJSON(ctx, endpoint, &versions); err != nil {
-			if apiErr, ok := err.(*APIError); ok && apiErr.Status == http.StatusNotFound {
-				warnings = append(warnings,
-					fmt.Sprintf("devkit %s has no published versions yet", catalog.ID))
-				continue
+		for page := 1; ; page++ {
+			endpoint := fmt.Sprintf("%s/users/%s/packages/%s/%s/versions?per_page=100&page=%d",
+				strings.TrimRight(c.APIBase, "/"), url.PathEscape(c.Owner),
+				catalog.PackageType, url.PathEscape(pkg.Name), page)
+			var pageVersions []githubPackageVersion
+			if err := c.getJSON(ctx, endpoint, &pageVersions); err != nil {
+				if apiErr, ok := err.(*APIError); ok && apiErr.Status == http.StatusNotFound {
+					warnings = append(warnings,
+						fmt.Sprintf("devkit %s has no published versions yet", catalog.ID))
+					break
+				}
+				return Result{}, err
 			}
-			return Result{}, err
+			versions = append(versions, pageVersions...)
+			if len(pageVersions) < 100 {
+				break
+			}
 		}
 		for _, version := range versions {
 			base, pr, commit, ok := ParseVersion(version.Name)
@@ -302,7 +340,7 @@ func (c *Client) List(ctx context.Context, filter Filter) (Result, error) {
 			}
 			entry := Entry{
 				ID: catalog.ID, Kind: catalog.Kind, Platform: catalog.Platform,
-				PackageType: catalog.PackageType, PackageName: pkg.Name,
+				PackageType: catalog.PackageType, PackageName: catalog.PackageName,
 				Version: version.Name, BaseVersion: base, PRNumber: pr,
 				Commit: commit, PublishedAt: published, PackageURL: version.HTMLURL,
 				catalog: catalog,
@@ -355,12 +393,8 @@ func (c *Client) List(ctx context.Context, filter Filter) (Result, error) {
 	}
 
 	sortEntries(entries)
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if len(entries) > limit {
-		entries = entries[:limit]
+	if filter.Limit > 0 && len(entries) > filter.Limit {
+		entries = entries[:filter.Limit]
 	}
 	if entries == nil {
 		entries = []Entry{}

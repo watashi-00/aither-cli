@@ -2,6 +2,7 @@ package extension
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -238,6 +239,15 @@ func (resolver *dependencyResolver) satisfiesAll(short, version string) bool {
 	return true
 }
 
+func (resolver *dependencyResolver) prereleaseRequested(short string) bool {
+	for _, constraint := range resolver.constraints[short] {
+		if isPrerelease(constraint.requirement.Version) {
+			return true
+		}
+	}
+	return false
+}
+
 func (resolver *dependencyResolver) describeConstraints(short string) string {
 	parts := make([]string, len(resolver.constraints[short]))
 	for i, constraint := range resolver.constraints[short] {
@@ -279,17 +289,52 @@ func (resolver *dependencyResolver) candidate(
 
 	releases := resolver.releasesByName[short]
 	if len(releases) > 0 {
+		var satisfying []officialRelease
 		for _, release := range releases {
 			if root || resolver.satisfiesAll(short, release.version) {
-				return resolver.stageReleaseNode(ctx, short, release, root)
+				satisfying = append(satisfying, release)
 			}
 		}
-		versions := make([]string, len(releases))
-		for i, release := range releases {
-			versions[i] = release.version
+		if len(satisfying) == 0 {
+			versions := make([]string, len(releases))
+			for i, release := range releases {
+				versions[i] = release.version
+			}
+			return nil, resolver.incompatibleError(short, fmt.Sprintf(
+				"official %s version(s) %s", short, strings.Join(versions, ", ")))
 		}
-		return nil, resolver.incompatibleError(short, fmt.Sprintf(
-			"official %s version(s) %s", short, strings.Join(versions, ", ")))
+		// Stable releases first. A prerelease only wins when no
+		// stable release satisfies the restrictions and the
+		// runtime compatibility, or a restriction explicitly
+		// names a prerelease.
+		ordered := append([]officialRelease(nil), satisfying...)
+		sort.SliceStable(ordered, func(i, j int) bool {
+			return preferredRelease(ordered[i], ordered[j])
+		})
+		if !resolver.prereleaseRequested(short) {
+			var stable, prereleases []officialRelease
+			for _, release := range ordered {
+				if isPrerelease(release.version) {
+					prereleases = append(prereleases, release)
+				} else {
+					stable = append(stable, release)
+				}
+			}
+			ordered = append(stable, prereleases...)
+		}
+		var compatibilityErr error
+		for _, release := range ordered {
+			node, err := resolver.stageReleaseNode(ctx, short, release, root)
+			if err == nil {
+				return node, nil
+			}
+			var unsupported *unsupportedCompatibilityError
+			if !errors.As(err, &unsupported) {
+				return nil, err
+			}
+			compatibilityErr = err
+		}
+		return nil, compatibilityErr
 	}
 
 	catalog, err := resolver.devCatalog(ctx)
@@ -413,12 +458,21 @@ func (resolver *dependencyResolver) stageDevNode(
 	return resolver.stagedNode(short, staged, root)
 }
 
+type unsupportedCompatibilityError struct {
+	err error
+}
+
+func (e *unsupportedCompatibilityError) Error() string { return e.err.Error() }
+func (e *unsupportedCompatibilityError) Unwrap() error { return e.err }
+
 func (resolver *dependencyResolver) stagedNode(
 	short string, staged *stagedExtension, root bool,
 ) (*planNode, error) {
 	manifest := staged.status.Manifest
 	if !staged.status.Supported {
-		return nil, resolver.compatibilityError(short, manifest)
+		return nil, &unsupportedCompatibilityError{
+			err: resolver.compatibilityError(short, manifest),
+		}
 	}
 	// Replacing an installed copy keeps its directory, even when it
 	// differs from the official short name.

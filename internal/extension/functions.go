@@ -1,7 +1,9 @@
 package extension
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -83,11 +85,26 @@ func (t TypeSpec) Summary() string {
 		}
 	default:
 		summary = t.Type
+		if t.Min != nil || t.Max != nil {
+			summary += "["
+			if t.Min != nil {
+				summary += formatBound(*t.Min)
+			}
+			summary += ".."
+			if t.Max != nil {
+				summary += formatBound(*t.Max)
+			}
+			summary += "]"
+		}
 	}
 	if t.Optional {
 		summary += "?"
 	}
 	return summary
+}
+
+func formatBound(value float64) string {
+	return strconv.FormatFloat(value, 'g', -1, 64)
 }
 
 func namedSummary(name string, spec TypeSpec) string {
@@ -114,6 +131,19 @@ func (f FunctionDecl) Signature() string {
 
 var identifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+var luaKeywords = map[string]bool{
+	"and": true, "break": true, "do": true, "else": true,
+	"elseif": true, "end": true, "false": true, "for": true,
+	"function": true, "goto": true, "if": true, "in": true,
+	"local": true, "nil": true, "not": true, "or": true,
+	"repeat": true, "return": true, "then": true, "true": true,
+	"until": true, "while": true,
+}
+
+func validDeclarationName(name string) bool {
+	return identifierPattern.MatchString(name) && !luaKeywords[name]
+}
+
 // ParseFunctions parses a functions declaration: a Lua table literal
 // mapping function names to { description, params, returns } tables,
 // where params maps names to type specs and returns is a type spec.
@@ -139,7 +169,7 @@ func ParseFunctions(content []byte) ([]FunctionDecl, error) {
 			return nil, fmt.Errorf("line %d: functions declaration keys must be function names", entry.line)
 		}
 		name := entry.key.str
-		if !identifierPattern.MatchString(name) {
+		if !validDeclarationName(name) {
 			return nil, fmt.Errorf("line %d: %q is not a valid function name", entry.line, name)
 		}
 		function, err := parseFunctionDecl(name, entry.value)
@@ -148,7 +178,62 @@ func ParseFunctions(content []byte) ([]FunctionDecl, error) {
 		}
 		functions = append(functions, function)
 	}
+	if err := validateExplicitTypeNames(functions); err != nil {
+		return nil, err
+	}
 	return functions, nil
+}
+
+// validateExplicitTypeNames rejects one generated type name carrying
+// two different table shapes. Reusing the same shape is the point of
+// naming it, so identical declarations are accepted.
+func validateExplicitTypeNames(functions []FunctionDecl) error {
+	shapes := map[string]string{}
+	var visit func(TypeSpec) error
+	visit = func(spec TypeSpec) error {
+		if spec.Name != "" {
+			shapeSpec := spec
+			shapeSpec.Optional = false
+			encoded, err := json.Marshal(shapeSpec)
+			if err != nil {
+				return err
+			}
+			if previous, exists := shapes[spec.Name]; exists && previous != string(encoded) {
+				return fmt.Errorf(
+					"explicit type name %q declares two different table shapes", spec.Name)
+			}
+			shapes[spec.Name] = string(encoded)
+		}
+		for _, field := range spec.Fields {
+			if err := visit(field.Type); err != nil {
+				return err
+			}
+		}
+		if spec.Items != nil {
+			if err := visit(*spec.Items); err != nil {
+				return err
+			}
+		}
+		if spec.Values != nil {
+			if err := visit(*spec.Values); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, function := range functions {
+		for _, param := range function.Params {
+			if err := visit(param.Type); err != nil {
+				return err
+			}
+		}
+		if function.Returns != nil {
+			if err := visit(*function.Returns); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func parseFunctionDecl(name string, value luaValue) (FunctionDecl, error) {
@@ -260,15 +345,17 @@ func parseTypeSpec(value luaValue, context string, depth int) (TypeSpec, error) 
 		if value.kind != luaNumber {
 			return TypeSpec{}, fmt.Errorf("%s %s must be a number", context, bound.key)
 		}
-		if spec.Type == "integer" && value.number != float64(int64(value.number)) {
-			return TypeSpec{}, fmt.Errorf("%s: integer bounds must be whole numbers", context)
+		if spec.Type == "integer" &&
+			(value.number != math.Trunc(value.number) || math.Abs(value.number) > 1<<53) {
+			return TypeSpec{}, fmt.Errorf(
+				"%s: integer bounds must be whole numbers within the exact integer range", context)
 		}
 		boundValue := value.number
 		*bound.target = &boundValue
 	}
 	if name, ok := fields["name"]; ok {
 		if spec.Type != "table" || name.kind != luaString ||
-			!identifierPattern.MatchString(name.str) {
+			!validDeclarationName(name.str) {
 			return TypeSpec{}, fmt.Errorf("%s: name must be an identifier on a table type", context)
 		}
 		spec.Name = name.str
@@ -351,7 +438,7 @@ func parseNamedTypesAtDepth(value luaValue, context string, depth int) ([]Field,
 		if entry.key == nil || entry.key.kind != luaString {
 			return nil, fmt.Errorf("%s keys must be names", context)
 		}
-		if !identifierPattern.MatchString(entry.key.str) {
+		if !validDeclarationName(entry.key.str) {
 			return nil, fmt.Errorf("%s key %q is not a valid name", context, entry.key.str)
 		}
 		spec, err := parseTypeSpec(entry.value, context+"."+entry.key.str, depth)

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"time"
@@ -52,6 +51,13 @@ func officialListCmd(cfg *config.Config) *cobra.Command {
 			"no committed index to read.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if official && cmd.Flags().Changed("dir") {
+				return fmt.Errorf("--dir only applies to installed extensions; it has no effect with --official")
+			}
+			if !official && (cmd.Flags().Changed("api-base-url") ||
+				cmd.Flags().Changed("codeload-base-url")) {
+				return fmt.Errorf("--api-base-url and --codeload-base-url only apply with --official")
+			}
 			if official {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
 				defer cancel()
@@ -67,7 +73,9 @@ func officialListCmd(cfg *config.Config) *cobra.Command {
 					return nil
 				}
 				for _, entry := range entries {
-					if entry.Source == "release" {
+					if entry.Error != "" {
+						fmt.Printf("%s · %s · invalid manifest: %s\n", entry.Name, entry.Source, entry.Error)
+					} else if entry.Source == "release" {
 						fmt.Printf("%s %s · release %s\n", entry.Name, entry.Version, entry.Tag)
 					} else if entry.Version != "" {
 						fmt.Printf("%s %s · dev (main, no release yet)\n", entry.Name, entry.Version)
@@ -77,14 +85,27 @@ func officialListCmd(cfg *config.Config) *cobra.Command {
 				}
 				return nil
 			}
-			statuses, err := listInstalledExtensions(dir)
+			statuses, invalid, err := listInstalledExtensions(dir)
 			if err != nil {
 				return err
 			}
 			if cfg.JSON {
-				return printJSON(map[string]any{"extensions": statuses})
+				payload := map[string]any{"extensions": statuses}
+				if len(invalid) > 0 {
+					payload["errors"] = invalid
+				}
+				if err := printJSON(payload); err != nil {
+					return err
+				}
+				if len(invalid) > 0 {
+					return fmt.Errorf("%d installed extension(s) are invalid", len(invalid))
+				}
+				return nil
 			}
-			if len(statuses) == 0 {
+			for _, message := range invalid {
+				fmt.Println(render.Warn("warning: ") + message)
+			}
+			if len(statuses) == 0 && len(invalid) == 0 {
 				fmt.Printf("No extensions installed in %s. "+
 					"See aither extension list --official.\n", dir)
 				return nil
@@ -101,6 +122,9 @@ func officialListCmd(cfg *config.Config) *cobra.Command {
 					status.Manifest.Name, status.Manifest.Version,
 					status.Manifest.AitherVersion, status.Manifest.Compatibility, state)
 				printDeclaredFunctions(status, "  ")
+			}
+			if len(invalid) > 0 {
+				return fmt.Errorf("%d installed extension(s) are invalid", len(invalid))
 			}
 			return nil
 		},
@@ -192,17 +216,20 @@ func officialInstallCmd(cfg *config.Config) *cobra.Command {
 }
 
 // listInstalledExtensions checks every <dir>/*/manifest.lua without
-// executing it. A missing directory lists as empty.
-func listInstalledExtensions(dir string) ([]extension.Status, error) {
+// executing it. A missing directory lists as empty. Invalid
+// installations are reported beside the valid ones instead of being
+// silently omitted.
+func listInstalledExtensions(dir string) ([]extension.Status, []string, error) {
 	matches, err := filepath.Glob(filepath.Join(dir, "*", "manifest.lua"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	statuses := []extension.Status{}
+	invalid := []string{}
 	for _, match := range matches {
 		status, err := extension.CheckPath(filepath.Dir(match), extension.CurrentCompatibility)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, render.Warn("warning: ")+err.Error())
+			invalid = append(invalid, fmt.Sprintf("%s: %v", filepath.Dir(match), err))
 			continue
 		}
 		statuses = append(statuses, status)
@@ -210,7 +237,8 @@ func listInstalledExtensions(dir string) ([]extension.Status, error) {
 	sort.Slice(statuses, func(i, j int) bool {
 		return statuses[i].Manifest.Name < statuses[j].Manifest.Name
 	})
-	return statuses, nil
+	sort.Strings(invalid)
+	return statuses, invalid, nil
 }
 
 // printDeclaredFunctions reports the typed functions an extension

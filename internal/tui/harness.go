@@ -8,6 +8,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -183,9 +184,10 @@ type model struct {
 	scaffoldTyping   bool
 	scaffoldInput    string
 
-	snapshot render.Snapshot
-	loaded   bool
-	pings    []pingSample
+	snapshot      render.Snapshot
+	loaded        bool
+	fetchInFlight bool
+	pings         []pingSample
 
 	checks     []checkState
 	doctorRun  bool
@@ -235,6 +237,10 @@ func NewModelWithOptions(c *client.Client, interval time.Duration, version strin
 		client: c, interval: interval, version: version, options: options,
 		width: 110, height: 36, tab: start,
 		downloads: map[string]devkit.DownloadResult{},
+		// Init starts these loads on a copy of the model, so the
+		// model Update holds must already know they are running;
+		// otherwise a quick r starts a second doctor or listing.
+		devkitLoading: true, doctorRun: true, fetchInFlight: true,
 	}
 	m.resetChecks()
 	return m
@@ -260,7 +266,7 @@ func scanExtensions(dir string) ([]extension.Status, []string) {
 		seen[path] = true
 		status, err := extension.CheckPath(path, extension.CurrentCompatibility)
 		if err != nil {
-			if path != dir && !strings.Contains(err.Error(), "no such file") {
+			if _, statErr := os.Stat(filepath.Join(path, "manifest.lua")); statErr == nil {
 				errors = append(errors, err.Error())
 			}
 			continue
@@ -403,17 +409,6 @@ func (m model) filteredDevkits() []devkit.Entry {
 	return out
 }
 
-func (m model) serviceChecks() []checkState {
-	var out []checkState
-	for _, check := range m.checks {
-		switch check.name {
-		case "service reachable", "health", "readiness", "auth", "metrics":
-			out = append(out, check)
-		}
-	}
-	return out
-}
-
 func (m model) listLen() int {
 	switch m.tab {
 	case TabDevkits:
@@ -431,7 +426,7 @@ func (m model) listLen() int {
 	case TabService:
 		switch m.serviceView {
 		case ServiceOverview:
-			return len(m.serviceChecks())
+			return len(m.overviewItems())
 		case ServiceMetrics:
 			if m.snapshot.Metrics == nil || len(m.snapshot.Metrics.Requests) == 0 {
 				return 1
@@ -470,8 +465,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
 	case tickMsg:
+		if m.fetchInFlight {
+			return m, m.tick()
+		}
+		m.fetchInFlight = true
 		return m, tea.Batch(m.fetch(), m.tick())
 	case snapshotMsg:
+		m.fetchInFlight = false
 		m.snapshot = render.Snapshot(msg)
 		m.loaded = true
 		m.pings = append(m.pings, pingSample{ms: m.snapshot.PingMS, ok: m.snapshot.PingOK})
@@ -587,6 +587,23 @@ func typeInto(value string, msg tea.KeyMsg) (string, bool) {
 	return value, false
 }
 
+func (m model) extensionColumns() int {
+	margin := 0
+	if m.width >= 100 {
+		margin = 2
+	} else if m.width >= 60 {
+		margin = 1
+	}
+	innerW := m.width - 2*margin - 6
+	if innerW >= 132 {
+		return 3
+	}
+	if innerW >= 82 {
+		return 2
+	}
+	return 1
+}
+
 func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "ctrl+c" {
@@ -684,18 +701,30 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "shift+tab", "left", "h":
 		m.tab = Tab((int(m.tab) + len(tabNames) - 1) % len(tabNames))
 		m.clampSel()
-	case "up", "k":
-		if m.tab == TabService {
-			m.serviceSel[m.serviceView]--
-		} else {
-			m.sel[m.tab]--
+	case "up", "k", "down", "j", "pgup", "pgdown", "home", "end", "g", "G":
+		step := 1
+		if m.tab == TabExtensions && (key == "up" || key == "k" || key == "down" || key == "j") {
+			step = m.extensionColumns()
 		}
-		m.clampSel()
-	case "down", "j":
+		delta := 0
+		switch key {
+		case "up", "k":
+			delta = -step
+		case "down", "j":
+			delta = step
+		case "pgup":
+			delta = -10
+		case "pgdown":
+			delta = 10
+		case "home", "g":
+			delta = -m.listLen()
+		case "end", "G":
+			delta = m.listLen()
+		}
 		if m.tab == TabService {
-			m.serviceSel[m.serviceView]++
+			m.serviceSel[m.serviceView] += delta
 		} else {
-			m.sel[m.tab]++
+			m.sel[m.tab] += delta
 		}
 		m.clampSel()
 	case "1", "2", "3", "4":
@@ -747,8 +776,19 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case TabExtensions:
 			return m, m.loadExtensions()
 		case TabDoctor:
+			if m.fetchInFlight {
+				return m, m.startDoctor()
+			}
+			m.fetchInFlight = true
 			return m, tea.Batch(m.fetch(), m.startDoctor())
 		case TabService:
+			if m.fetchInFlight {
+				if m.serviceView == ServiceOverview {
+					return m, m.startDoctor()
+				}
+				return m, nil
+			}
+			m.fetchInFlight = true
 			if m.serviceView == ServiceOverview {
 				return m, tea.Batch(m.fetch(), m.startDoctor())
 			}
@@ -823,16 +863,6 @@ func (m model) overviewItems() []item {
 		{name: "health", state: "pass", detail: "runtime is RUNNING"},
 		ready, auth, metrics,
 	}
-}
-
-func (m model) issues() []string {
-	var out []string
-	for _, it := range m.overviewItems() {
-		if it.state == "fail" || it.state == "warn" {
-			out = append(out, it.name+": "+it.detail)
-		}
-	}
-	return out
 }
 
 func mark(state string) string {

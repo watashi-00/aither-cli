@@ -188,3 +188,34 @@ func TestParseFunctionsConcatenatedDescription(t *testing.T) {
 		t.Fatalf("description = %q, want %q", functions[0].Description, want)
 	}
 }
+
+func TestParseFunctionsRejectsKeywordAndConflictingTypeNames(t *testing.T) {
+	for name, content := range map[string]string{
+		"keyword function": `return { ["end"] = { returns = "string" } }`,
+		"keyword param": `return { run = {
+			params = { ["local"] = "string" }, returns = "string" } }`,
+		"conflicting explicit type": `return { run = {
+			params = {
+				cost = { type = "table", name = "Cost" },
+				other = { type = "table", name = "Cost",
+					fields = { amount = "float" } }
+			},
+			returns = "string"
+		} }`,
+	} {
+		if _, err := ParseFunctions([]byte(content)); err == nil {
+			t.Fatalf("%s: ParseFunctions should fail", name)
+		}
+	}
+	functions, err := ParseFunctions([]byte(`return { run = {
+		params = { port = { type = "integer", min = 1, max = 65535 } },
+		returns = { type = "float", max = 1.5 }
+	} }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := functions[0].Signature(); got !=
+		"run(port: integer[1..65535]) -> float[..1.5]" {
+		t.Fatalf("signature = %q", got)
+	}
+}

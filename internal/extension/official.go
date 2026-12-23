@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -78,6 +77,7 @@ type OfficialEntry struct {
 	Version string `json:"version,omitempty"`
 	Source  string `json:"source"`
 	Tag     string `json:"tag,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // InstallResult is one installed official extension. Source is
@@ -417,23 +417,41 @@ func (c *OfficialClient) releases(ctx context.Context) ([]officialRelease, error
 			releases = append(releases, release)
 		}
 		if len(raw) < 100 {
-			break
+			return releases, nil
 		}
 	}
-	return releases, nil
+	return nil, fmt.Errorf(
+		"official extension repository has more than %d releases; refusing incomplete discovery",
+		maxOfficialReleasePages*100)
 }
 
-// bestReleases keeps the highest version per extension name.
+// bestReleases keeps the highest stable version per extension name.
+// A prerelease is listed only when the extension has no stable
+// release, so publishing a beta does not silently replace the stable
+// install for every user.
 func bestReleases(releases []officialRelease) map[string]officialRelease {
 	best := map[string]officialRelease{}
 	for _, release := range releases {
 		current, ok := best[release.name]
-		if !ok || compareVersions(release.version, current.version) > 0 ||
-			(compareVersions(release.version, current.version) == 0 && release.tag > current.tag) {
+		if !ok || preferredRelease(release, current) {
 			best[release.name] = release
 		}
 	}
 	return best
+}
+
+func isPrerelease(version string) bool {
+	_, prerelease := splitVersion(version)
+	return prerelease != ""
+}
+
+func preferredRelease(candidate, current officialRelease) bool {
+	if isPrerelease(candidate.version) != isPrerelease(current.version) {
+		return !isPrerelease(candidate.version)
+	}
+	comparison := compareVersions(candidate.version, current.version)
+	return comparison > 0 ||
+		(comparison == 0 && candidate.tag > current.tag)
 }
 
 // parseReleaseTag splits a <name>-v<version> tag. The last split
@@ -460,11 +478,8 @@ func compareVersions(a, b string) int {
 	coreA, prereleaseA := splitVersion(a)
 	coreB, prereleaseB := splitVersion(b)
 	for i := 0; i < 3; i++ {
-		if coreA[i] != coreB[i] {
-			if coreA[i] < coreB[i] {
-				return -1
-			}
-			return 1
+		if comparison := compareNumericIdentifier(coreA[i], coreB[i]); comparison != 0 {
+			return comparison
 		}
 	}
 	switch {
@@ -481,17 +496,16 @@ func compareVersions(a, b string) int {
 		if partsA[i] == partsB[i] {
 			continue
 		}
-		numberA, errA := strconv.Atoi(partsA[i])
-		numberB, errB := strconv.Atoi(partsB[i])
+		numericA := isNumericIdentifier(partsA[i])
+		numericB := isNumericIdentifier(partsB[i])
 		switch {
-		case errA == nil && errB == nil:
-			if numberA < numberB {
-				return -1
+		case numericA && numericB:
+			if comparison := compareNumericIdentifier(partsA[i], partsB[i]); comparison != 0 {
+				return comparison
 			}
-			return 1
-		case errA == nil:
+		case numericA:
 			return -1 // numeric identifiers rank below alphanumeric
-		case errB == nil:
+		case numericB:
 			return 1
 		default:
 			return strings.Compare(partsA[i], partsB[i])
@@ -507,16 +521,40 @@ func compareVersions(a, b string) int {
 	}
 }
 
-func splitVersion(version string) ([3]int, string) {
+func splitVersion(version string) ([3]string, string) {
 	version, _, _ = strings.Cut(version, "+")
 	core, prerelease, _ := strings.Cut(version, "-")
-	var numbers [3]int
+	var numbers [3]string
 	for i, part := range strings.Split(core, ".") {
 		if i < 3 {
-			numbers[i], _ = strconv.Atoi(part)
+			numbers[i] = part
 		}
 	}
 	return numbers, prerelease
+}
+
+func isNumericIdentifier(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func compareNumericIdentifier(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
 }
 
 type githubContent struct {
@@ -573,9 +611,13 @@ func (c *OfficialClient) devCatalog(ctx context.Context) (*devCatalog, error) {
 			continue
 		}
 		entry := OfficialEntry{Name: item.Name, Source: "dev"}
-		if parsed, err := Parse(manifest); err == nil {
+		if len(manifest) == 0 {
+			entry.Error = "manifest.lua could not be read through the contents API"
+		} else if parsed, err := Parse(manifest); err == nil {
 			entry.Version = parsed.Version
 			catalog.manifests[item.Name] = parsed
+		} else {
+			entry.Error = err.Error()
 		}
 		catalog.entries = append(catalog.entries, entry)
 	}

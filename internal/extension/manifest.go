@@ -6,6 +6,7 @@ package extension
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -49,58 +50,78 @@ type Status struct {
 }
 
 var (
-	stringFieldPattern = regexp.MustCompile(`(?m)^\s*([a-z_]+)\s*=\s*"([^"]*)"\s*,?\s*$`)
-	intFieldPattern    = regexp.MustCompile(`(?m)^\s*([a-z_]+)\s*=\s*([0-9]+)\s*,?\s*$`)
-	versionPattern     = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
-	legacyAPIPattern   = regexp.MustCompile(`^>=\s*([0-9]+)\s*,\s*<\s*([0-9]+)$`)
-	namePattern        = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
-	entrypointPattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$`)
+	versionPattern    = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+	legacyAPIPattern  = regexp.MustCompile(`^>=\s*([0-9]+)\s*,\s*<\s*([0-9]+)$`)
+	namePattern       = regexp.MustCompile(`^[A-Za-z](?:[A-Za-z0-9_-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)*$`)
+	entrypointPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$`)
 )
 
-// Parse reads the literal fields of a manifest.lua table. It never
-// executes Lua: manifests are data for the CLI, and checking one must
-// not run extension code.
+// Parse reads a manifest.lua table literal. It never executes Lua:
+// manifests are data for the CLI, and checking one must not run
+// extension code. Fields the CLI does not consume, such as provides,
+// must still be literal data, but their values are left to the
+// runtime contract.
 func Parse(content []byte) (Manifest, error) {
-	text := string(content)
-	stringsByField := map[string]string{}
-	for _, match := range stringFieldPattern.FindAllStringSubmatch(text, -1) {
-		if _, exists := stringsByField[match[1]]; exists {
-			return Manifest{}, fmt.Errorf("manifest declares %s more than once", match[1])
-		}
-		stringsByField[match[1]] = match[2]
+	parser := &luaParser{source: string(content)}
+	value, err := parser.parseChunk()
+	if err != nil {
+		return Manifest{}, fmt.Errorf("invalid manifest: %w", err)
 	}
-	intsByField := map[string]int{}
-	for _, match := range intFieldPattern.FindAllStringSubmatch(text, -1) {
-		if _, exists := intsByField[match[1]]; exists {
-			return Manifest{}, fmt.Errorf("manifest declares %s more than once", match[1])
-		}
-		value, err := strconv.Atoi(match[2])
-		if err != nil {
-			return Manifest{}, fmt.Errorf("manifest %s is not a valid integer", match[1])
-		}
-		intsByField[match[1]] = value
-	}
-
-	manifest := Manifest{
-		Name:          stringsByField["name"],
-		Version:       stringsByField["version"],
-		AitherVersion: stringsByField["aither_version"],
-		Compatibility: intsByField["compatibility"],
-		Entrypoint:    stringsByField["entrypoint"],
-		Functions:     stringsByField["functions"],
-		LegacyAPI:     stringsByField["aither_api"],
-	}
-	requires, err := parseRequires(content)
+	fields, _, err := tableFields(value, "manifest")
 	if err != nil {
 		return Manifest{}, err
 	}
-	manifest.Requires = requires
-	if manifest.Compatibility == 0 && manifest.LegacyAPI != "" {
+	stringField := func(name string) (string, error) {
+		field, ok := fields[name]
+		if !ok {
+			return "", nil
+		}
+		if field.kind != luaString {
+			return "", fmt.Errorf("manifest %s must be a string", name)
+		}
+		return field.str, nil
+	}
+
+	manifest := Manifest{}
+	for _, field := range []struct {
+		name   string
+		target *string
+	}{
+		{"name", &manifest.Name},
+		{"version", &manifest.Version},
+		{"aither_version", &manifest.AitherVersion},
+		{"entrypoint", &manifest.Entrypoint},
+		{"functions", &manifest.Functions},
+		{"aither_api", &manifest.LegacyAPI},
+	} {
+		value, err := stringField(field.name)
+		if err != nil {
+			return Manifest{}, err
+		}
+		*field.target = value
+	}
+	if field, ok := fields["compatibility"]; ok {
+		if field.kind != luaNumber || field.number != math.Trunc(field.number) ||
+			field.number > float64(math.MaxInt32) {
+			return Manifest{}, fmt.Errorf("manifest compatibility must be a positive integer")
+		}
+		manifest.Compatibility = int(field.number)
+	}
+	if field, ok := fields["requires"]; ok {
+		requires, err := parseRequires(field)
+		if err != nil {
+			return Manifest{}, err
+		}
+		manifest.Requires = requires
+	}
+	if manifest.LegacyAPI != "" {
 		match := legacyAPIPattern.FindStringSubmatch(strings.TrimSpace(manifest.LegacyAPI))
 		if match == nil {
 			return Manifest{}, fmt.Errorf("manifest aither_api must look like \">=1, <2\"")
 		}
-		manifest.Compatibility, _ = strconv.Atoi(match[1])
+		if manifest.Compatibility == 0 {
+			manifest.Compatibility, _ = strconv.Atoi(match[1])
+		}
 	}
 	if err := manifest.Validate(); err != nil {
 		return Manifest{}, err
@@ -133,11 +154,26 @@ func (m Manifest) Validate() error {
 	if m.Functions != "" && !entrypointPattern.MatchString(m.Functions) {
 		return fmt.Errorf("manifest functions must be a dotted Lua module name")
 	}
+	if m.LegacyAPI != "" {
+		match := legacyAPIPattern.FindStringSubmatch(strings.TrimSpace(m.LegacyAPI))
+		if match == nil {
+			return fmt.Errorf("manifest aither_api must look like \">=1, <2\"")
+		}
+		minimum, _ := strconv.Atoi(match[1])
+		maximum, _ := strconv.Atoi(match[2])
+		if minimum <= 0 || maximum <= minimum {
+			return fmt.Errorf("manifest aither_api range %q is empty", m.LegacyAPI)
+		}
+	}
+	ownShortName := Requirement{Name: m.Name}.ShortName()
 	for _, requirement := range m.Requires {
 		if err := requirement.validate(); err != nil {
 			return err
 		}
-		if requirement.Name == m.Name {
+		// Official resolution identifies an extension by the final
+		// name segment, so requiring another namespace with the same
+		// final segment is still a self requirement to the resolver.
+		if requirement.ShortName() == ownShortName {
 			return fmt.Errorf("manifest must not require itself: %q", requirement.String())
 		}
 	}
@@ -218,12 +254,16 @@ func Load(path string) (Manifest, error) {
 }
 
 // CheckPath loads and checks one extension directory or manifest.
-// The typed function declaration, when the manifest declares one or
-// a functions.lua sits next to it, is parsed and validated as part
-// of the check; a missing or invalid declaration fails it.
+// The entrypoint module must exist next to the manifest. The typed
+// function declaration, when the manifest declares one or a
+// functions.lua sits next to it, is parsed and validated as part of
+// the check; a missing or invalid declaration fails it.
 func CheckPath(path string, runtimeCompatibility int) (Status, error) {
 	manifest, err := Load(path)
 	if err != nil {
+		return Status{}, err
+	}
+	if err := manifest.checkEntrypoint(); err != nil {
 		return Status{}, err
 	}
 	status := manifest.Check(runtimeCompatibility)
@@ -233,4 +273,26 @@ func CheckPath(path string, runtimeCompatibility int) (Status, error) {
 	}
 	status.Functions = functions
 	return status, nil
+}
+
+func (m Manifest) checkEntrypoint() error {
+	if m.Path == "" {
+		return nil
+	}
+	directory := filepath.Dir(m.Path)
+	modulePath := filepath.Join(directory,
+		filepath.FromSlash(strings.ReplaceAll(m.Entrypoint, ".", "/")))
+	candidates := []string{modulePath + ".lua", filepath.Join(modulePath, "init.lua")}
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil && !info.IsDir() {
+			return nil
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return fmt.Errorf(
+		"manifest entrypoint module %q was not found as %s or %s",
+		m.Entrypoint, candidates[0], candidates[1])
 }

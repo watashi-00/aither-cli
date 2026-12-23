@@ -63,7 +63,7 @@ func rootCmd() *cobra.Command {
 	flags.BoolVar(&cfg.JSON, "json", false, "machine-readable JSON output")
 	flags.BoolVar(&cfg.NoColor, "no-color", false, "disable ANSI color")
 
-	root.AddCommand(devkitCmd(cfg), doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), extensionCmd(cfg), versionCmd())
+	root.AddCommand(devkitCmd(cfg), doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), extensionCmd(cfg), versionCmd(cfg))
 	return root
 }
 
@@ -85,6 +85,12 @@ func doctorCmd(cfg *config.Config) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if openTUI {
+				if cfg.JSON || cfg.Plain {
+					return fmt.Errorf("--tui cannot be combined with --json or --plain")
+				}
+				if deep {
+					return fmt.Errorf("--deep runs the scriptable checks and cannot be combined with --tui")
+				}
 				return tui.Run(newClient(cfg), 2*time.Second, version, tui.TabDoctor)
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
@@ -213,6 +219,10 @@ func extensionCmd(cfg *config.Config) *cobra.Command {
 		Short: "Scaffold, check, list, and install Aither extensions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cfg.JSON || cfg.Plain {
+				return fmt.Errorf(
+					"extension needs a subcommand with --json or --plain: scaffold, check, list, or install")
+			}
 			return tui.Run(newClient(cfg), 2*time.Second, version, tui.TabExtensions)
 		},
 	}
@@ -222,8 +232,8 @@ func extensionCmd(cfg *config.Config) *cobra.Command {
 		Use:   "scaffold PATH",
 		Short: "Create the initial files of an extension",
 		Long: "scaffold creates manifest.lua, init.lua, functions.lua, " +
-			"a LuaRocks rockspec, and test_extension.lua in PATH, which " +
-			"must already exist. The manifest declares the extension " +
+			"a LuaRocks rockspec, and test_extension.lua in PATH, " +
+			"creating PATH when needed. The manifest declares the extension " +
 			"version, the Aither version it was created against, the " +
 			"compatibility contract, and the functions module holding " +
 			"the typed function declaration. It refuses to overwrite " +
@@ -322,13 +332,17 @@ func extensionCmd(cfg *config.Config) *cobra.Command {
 	return cmd
 }
 
-func versionCmd() *cobra.Command {
+func versionCmd(cfg *config.Config) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print the CLI version",
 		Args:  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cfg.JSON {
+				return printJSON(map[string]any{"version": version})
+			}
 			fmt.Println("aither " + version)
+			return nil
 		},
 	}
 }
