@@ -1,0 +1,191 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/watashi-00/aither-cli/internal/config"
+	"github.com/watashi-00/aither-cli/internal/extension"
+	"github.com/watashi-00/aither-cli/internal/render"
+)
+
+// officialBaseFlags are the configurable GitHub endpoints behind
+// official extension discovery. They exist for tests and mirrors;
+// the defaults are the GitHub API and codeload.
+type officialBaseFlags struct {
+	apiBaseURL      string
+	codeloadBaseURL string
+}
+
+func (flags *officialBaseFlags) register(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&flags.apiBaseURL, "api-base-url", "",
+		"GitHub API base URL (default from "+
+			extension.OfficialAPIBaseURLEnv+" or "+extension.DefaultOfficialAPIBaseURL+")")
+	cmd.Flags().StringVar(&flags.codeloadBaseURL, "codeload-base-url", "",
+		"codeload base URL for development snapshots (default from "+
+			extension.OfficialCodeloadBaseURLEnv+" or "+extension.DefaultOfficialCodeloadBaseURL+")")
+}
+
+func (flags *officialBaseFlags) client() *extension.OfficialClient {
+	return extension.NewOfficialClient(flags.apiBaseURL, flags.codeloadBaseURL)
+}
+
+func officialListCmd(cfg *config.Config) *cobra.Command {
+	var official bool
+	var dir string
+	var bases officialBaseFlags
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List installed extensions, or official ones with --official",
+		Long: "list shows the extensions installed under --dir, checking " +
+			"each manifest without executing it. With --official it " +
+			"discovers the extensions of the official repository " +
+			"(watashi-00/aither-extensions) from GitHub itself: the " +
+			"highest release per name, plus directories on main that " +
+			"hold a manifest.lua and have no release yet. There is " +
+			"no committed index to read.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if official {
+				ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+				defer cancel()
+				entries, err := bases.client().List(ctx)
+				if err != nil {
+					return err
+				}
+				if cfg.JSON {
+					return printJSON(map[string]any{"extensions": entries})
+				}
+				if len(entries) == 0 {
+					fmt.Println("No official extensions found.")
+					return nil
+				}
+				for _, entry := range entries {
+					if entry.Source == "release" {
+						fmt.Printf("%s %s · release %s\n", entry.Name, entry.Version, entry.Tag)
+					} else if entry.Version != "" {
+						fmt.Printf("%s %s · dev (main, no release yet)\n", entry.Name, entry.Version)
+					} else {
+						fmt.Printf("%s · dev (main, no release yet)\n", entry.Name)
+					}
+				}
+				return nil
+			}
+			statuses, err := listInstalledExtensions(dir)
+			if err != nil {
+				return err
+			}
+			if cfg.JSON {
+				return printJSON(map[string]any{"extensions": statuses})
+			}
+			if len(statuses) == 0 {
+				fmt.Printf("No extensions installed in %s. "+
+					"See aither extension list --official.\n", dir)
+				return nil
+			}
+			for _, status := range statuses {
+				state := "current"
+				if status.Deprecated {
+					state = "deprecated, still supported"
+				}
+				if !status.Supported {
+					state = "unsupported"
+				}
+				fmt.Printf("%s %s · Aither %s · compatibility %d · %s\n",
+					status.Manifest.Name, status.Manifest.Version,
+					status.Manifest.AitherVersion, status.Manifest.Compatibility, state)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&official, "official", false,
+		"list official extensions from GitHub instead of installed extensions")
+	cmd.Flags().StringVar(&dir, "dir", "extensions",
+		"directory holding installed extensions")
+	bases.register(cmd)
+	return cmd
+}
+
+func officialInstallCmd(cfg *config.Config) *cobra.Command {
+	var dir string
+	var force bool
+	var bases officialBaseFlags
+	cmd := &cobra.Command{
+		Use:   "install NAME",
+		Short: "Install an official extension by its short name",
+		Long: "install resolves NAME in the official extension repository " +
+			"(watashi-00/aither-extensions) through the GitHub API. " +
+			"When a release <name>-v<version> exists, it downloads the " +
+			"highest version's <name>-<version>.tar.gz asset, verifies " +
+			"it against the .sha256 sidecar asset, extracts it with " +
+			"traversal and link checks, and validates the manifest " +
+			"without executing it before moving anything into " +
+			"<dir>/<name>. When no release exists yet, it installs a " +
+			"development snapshot: the <name>/ directory of main at " +
+			"its current head commit, downloaded as the codeload " +
+			"archive of that exact commit, and reports the commit. " +
+			"A checksum mismatch or an invalid manifest installs " +
+			"nothing. An existing installation is refused unless " +
+			"--force is passed.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
+			defer cancel()
+			result, err := bases.client().Install(ctx, args[0], dir, force)
+			if err != nil {
+				return err
+			}
+			if cfg.JSON {
+				return printJSON(result)
+			}
+			fmt.Printf("Installed %s %s -> %s\n", result.Name, result.Version, result.Path)
+			if result.Source == "release" {
+				fmt.Printf("release %s · SHA-256 verified · %d file(s)\n",
+					result.Tag, len(result.Files))
+			} else {
+				fmt.Printf("dev snapshot of main at commit %s (no release yet) · %d file(s)\n",
+					result.Commit, len(result.Files))
+			}
+			fmt.Printf("%s · Aither %s · compatibility %d\n",
+				result.Status.Manifest.Name, result.Status.Manifest.AitherVersion,
+				result.Status.Manifest.Compatibility)
+			for _, warning := range result.Status.Warnings {
+				fmt.Println(render.Warn("warning: ") + warning)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dir, "dir", "extensions",
+		"directory that receives <name>/")
+	cmd.Flags().BoolVar(&force, "force", false,
+		"replace an already installed extension")
+	bases.register(cmd)
+	return cmd
+}
+
+// listInstalledExtensions checks every <dir>/*/manifest.lua without
+// executing it. A missing directory lists as empty.
+func listInstalledExtensions(dir string) ([]extension.Status, error) {
+	matches, err := filepath.Glob(filepath.Join(dir, "*", "manifest.lua"))
+	if err != nil {
+		return nil, err
+	}
+	statuses := []extension.Status{}
+	for _, match := range matches {
+		status, err := extension.CheckPath(filepath.Dir(match), extension.CurrentCompatibility)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, render.Warn("warning: ")+err.Error())
+			continue
+		}
+		statuses = append(statuses, status)
+	}
+	sort.Slice(statuses, func(i, j int) bool {
+		return statuses[i].Manifest.Name < statuses[j].Manifest.Name
+	})
+	return statuses, nil
+}

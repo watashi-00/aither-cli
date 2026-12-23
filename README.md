@@ -1,14 +1,16 @@
 # aither-cli
 
 The development CLI for [Aither](https://github.com/watashi-00/Aither):
-pull request devkits from GitHub Packages, extension scaffolding and
-compatibility checks, service observation, and doctor checks for git,
+pull request devkits from GitHub Packages, extension scaffolding,
+compatibility checks and official extension installs, service
+observation, and doctor checks for git,
 gh, and the service.
 
 Service observation is read-only. The CLI never sends configuration
 or admin requests to the service. Local actions are explicit: download
-a selected devkit after checksum verification, or scaffold a new
-extension without overwriting files.
+a selected devkit after checksum verification, scaffold a new
+extension without overwriting files, or install an official extension
+from its GitHub release after checksum verification.
 
 ## Quickstart
 
@@ -26,6 +28,9 @@ go build -o aither ./cmd/aither
 ./aither extension               # Extensions tab
 ./aither extension scaffold ./my-extension --name my-extension
 ./aither extension check ./my-extension
+./aither extension list --official
+./aither extension install metrics
+./aither extension list
 ./aither status                  # Service: Overview, Metrics, Chat
 ./aither doctor                  # scriptable checks
 ./aither doctor --tui            # Doctor tab
@@ -45,7 +50,8 @@ request devkits are unmerged code.
 
 Extensions scans the current directory and `extensions/*/manifest.lua`.
 `n` scaffolds a new extension. A deprecated compatibility contract
-still loads and is shown as a warning, not a failure.
+still loads and is shown as a warning, not a failure. Official
+extensions install from the command line by short name, as below.
 
 Service groups the previous **Overview**, **Metrics**, and **Chat**
 views under `o`, `m`, and `c`. Offline is a state inside the interface,
@@ -64,6 +70,8 @@ reruns the checks.
 | `--plain` | | | styled report without the dashboard |
 | `--json` | | | machine-readable JSON output |
 | `--no-color` | | | disable ANSI color |
+| `--api-base-url` (extension list/install) | `AITHER_EXTENSIONS_API_BASE_URL` | `https://api.github.com` | GitHub API base URL for official extension discovery |
+| `--codeload-base-url` (extension list/install) | `AITHER_EXTENSIONS_CODELOAD_BASE_URL` | `https://codeload.github.com` | codeload base URL for development snapshot archives |
 
 The service binds loopback by default and requires the `Host` to be
 `localhost`, `127.0.0.1`, or `[::1]` with the exact service port. In
@@ -121,11 +129,44 @@ Docker deployments a bearer token is required unless
   compatibility contract passes the declared one, the extension is
   deprecated but still supported and the command exits successfully.
   Only an invalid manifest or a future compatibility contract fails.
+- `aither extension list [--official] [--dir extensions]`: without
+  `--official`, list the extensions installed under `--dir`, checking
+  each `manifest.lua` without executing it. With `--official`, discover
+  the extensions of the official repository
+  (`watashi-00/aither-extensions`) from GitHub itself, with no
+  committed index: the highest release per name from the releases API,
+  plus root directories on `main` that hold a `manifest.lua` and have
+  no release yet, marked `dev`. `--json` prints the discovered entries
+  for `--official` and the checked statuses otherwise; plain output is
+  the default.
+- `aither extension install NAME [--dir extensions] [--force]`: resolve
+  the short NAME through the GitHub API. A released extension is a
+  release tagged `<name>-v<version>` with assets
+  `<name>-<version>.tar.gz` (`manifest.lua` at the archive root) and
+  `<name>-<version>.tar.gz.sha256`; install picks the highest version,
+  downloads both assets, verifies the tarball SHA-256 before
+  extracting, extracts with traversal, link, and size checks, and
+  checks the staged manifest with the same rules as `extension check`,
+  including that its name and version match the release, before moving
+  anything into `<dir>/<name>/`. When NAME has no release yet, install
+  falls back to a development snapshot: it resolves the head commit of
+  `main` through the API, downloads the codeload archive of that exact
+  commit, extracts `<name>/` from it, and reports the commit. A
+  checksum mismatch, an unsafe archive path, or an invalid or
+  unsupported manifest installs nothing and leaves a previous
+  installation untouched. An existing `<dir>/<name>` is refused unless
+  `--force` replaces it after the new copy validates. The API and
+  codeload base URLs default to GitHub and can be overridden with
+  `--api-base-url` / `--codeload-base-url` or
+  `AITHER_EXTENSIONS_API_BASE_URL` / `AITHER_EXTENSIONS_CODELOAD_BASE_URL`,
+  for mirrors and tests. `GH_TOKEN` or `GITHUB_TOKEN`, when set, is sent
+  to the API only and raises its rate limit.
 - `aither version`: print the CLI version.
 
 ## Links
 
 - Aither runtime: https://github.com/watashi-00/Aither
+- Official extensions: https://github.com/watashi-00/aither-extensions
 - Project site: https://aither-site.pages.dev
 - Service mode guide: https://aither-site.pages.dev/docs/service
 
