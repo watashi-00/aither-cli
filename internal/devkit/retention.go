@@ -23,10 +23,11 @@ type RetentionCandidate struct {
 }
 
 // RetentionPlan applies the devkit retention policy to a listing:
-// keep the newest build per devkit for open pull requests, delete
-// superseded builds after seven days, and delete the last build of a
-// closed or merged pull request after fourteen days. Release versions
-// are never candidates because List only returns pull request builds.
+// keep the newest build per devkit for open pull requests, delete a
+// superseded build seven days after the build that superseded it,
+// and delete the last build of a closed or merged pull request
+// fourteen days after publication. Release versions are never
+// candidates because List only returns pull request builds.
 func RetentionPlan(entries []Entry, now time.Time) []RetentionCandidate {
 	if now.IsZero() {
 		now = time.Now()
@@ -34,6 +35,7 @@ func RetentionPlan(entries []Entry, now time.Time) []RetentionCandidate {
 	sorted := append([]Entry(nil), entries...)
 	sortEntries(sorted)
 	latest := map[string]bool{}
+	supersededAt := map[string]time.Time{}
 	var candidates []RetentionCandidate
 	for _, entry := range sorted {
 		key := entry.ID + "/" + strconv.Itoa(entry.PRNumber)
@@ -41,7 +43,7 @@ func RetentionPlan(entries []Entry, now time.Time) []RetentionCandidate {
 		latest[key] = true
 		age := now.Sub(entry.PublishedAt)
 		switch {
-		case !isLatest && age > SupersededRetention:
+		case !isLatest && now.Sub(supersededAt[key]) > SupersededRetention:
 			candidates = append(candidates, RetentionCandidate{
 				Entry:  entry,
 				Reason: "superseded by a newer build of the same pull request more than 7 days ago",
@@ -52,6 +54,10 @@ func RetentionPlan(entries []Entry, now time.Time) []RetentionCandidate {
 				Reason: "pull request is closed or merged and its last build is more than 14 days old",
 			})
 		}
+		// Entries arrive newest first within a pull request, so the
+		// entry just seen is the immediate newer build that
+		// superseded the next older one.
+		supersededAt[key] = entry.PublishedAt
 	}
 	if candidates == nil {
 		candidates = []RetentionCandidate{}

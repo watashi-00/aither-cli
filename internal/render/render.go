@@ -32,21 +32,22 @@ const Border = "#352b4d"
 const Text = "#ece9f5"
 
 var (
-	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(Accent))
-	passStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#22c55e"))
-	warnStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#eab308"))
-	failStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#ef4444"))
-	mutedStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#a79fc0"))
-	borderStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(Border)).
-			Background(lipgloss.Color(Surface)).Padding(0, 1)
+	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(Accent))
+	passStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#22c55e"))
+	warnStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#eab308"))
+	failStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#ef4444"))
+	mutedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#a79fc0"))
 )
+
+var defaultColorProfile = lipgloss.ColorProfile()
 
 // SetColorEnabled toggles ANSI color output.
 func SetColorEnabled(enabled bool) {
-	if !enabled {
-		lipgloss.SetColorProfile(0)
+	if enabled {
+		lipgloss.SetColorProfile(defaultColorProfile)
+		return
 	}
+	lipgloss.SetColorProfile(termenv.Ascii)
 }
 
 // Title renders a section title.
@@ -54,9 +55,6 @@ func Title(text string) string { return titleStyle.Render(text) }
 
 // Muted renders secondary text.
 func Muted(text string) string { return mutedStyle.Render(text) }
-
-// Box wraps content in a bordered panel.
-func Box(content string) string { return borderStyle.Render(content) }
 
 // CheckLine renders one doctor check.
 func CheckLine(check doctor.Check) string {

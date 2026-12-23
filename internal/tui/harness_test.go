@@ -156,6 +156,7 @@ func TestHarnessChecksRunInsideServiceAndDoctor(t *testing.T) {
 	// its messages to the original model: every check must arrive,
 	// not just the first one.
 	mm := m.(model)
+	mm.doctorRun = false
 	doctorCmd := mm.startDoctor()
 	current := m
 	for i := 0; i < 30 && doctorCmd != nil; i++ {
@@ -537,6 +538,24 @@ func TestExtensionsTabShowsDeclaredFunctions(t *testing.T) {
 	for i, line := range lines {
 		if got := lipgloss.Width(line); got > 90 {
 			t.Fatalf("short frame line %d width %d:\n%s", i, got, frame)
+		}
+	}
+}
+
+func TestSmallFrameAndModalGeometry(t *testing.T) {
+	for _, tab := range []Tab{TabDevkits, TabExtensions, TabService, TabDoctor} {
+		m := NewModel(client.New("http://127.0.0.1:8080", ""), time.Second, "dev", tab)
+		updated, _ := m.Update(tea.WindowSizeMsg{Width: 40, Height: 16})
+		updated, _ = updated.Update(key("?"))
+		frame := updated.View()
+		lines := strings.Split(strings.TrimSuffix(frame, "\n"), "\n")
+		if len(lines) != 16 {
+			t.Fatalf("tab %d small help frame has %d lines:\n%s", tab, len(lines), frame)
+		}
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got > 40 {
+				t.Fatalf("tab %d line %d width %d:\n%s", tab, i, got, frame)
+			}
 		}
 	}
 }

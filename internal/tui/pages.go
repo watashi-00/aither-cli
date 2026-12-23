@@ -288,16 +288,13 @@ func (m model) devkitListPanel(width, height int) string {
 		group := fmt.Sprintf("%d\x00%s", entry.PRNumber, entry.Version)
 		if group != previousGroup {
 			previousGroup = group
-			state := entry.PRState
-			if entry.Current {
-				state += " · current"
-			} else {
-				state += " · superseded"
+			head := render.Bold(fmt.Sprintf("PR #%d", entry.PRNumber))
+			if entry.PRState != "" {
+				head += "  " + stateText(entry.PRState)
 			}
-			head := render.Bold(fmt.Sprintf("PR #%d", entry.PRNumber)) + "  " + stateText(entry.PRState)
 			if entry.Current {
 				head += render.Muted(" · current")
-			} else {
+			} else if entry.PRState == "open" {
 				head += render.Warn(" · superseded")
 			}
 			right := entry.Author
@@ -331,14 +328,18 @@ func (m model) devkitListPanel(width, height int) string {
 	visible := windowLines(lines, sel, rows)
 	content := strings.Join(visible, "\n")
 	if len(m.devkitResult.Warnings) > 0 && rows >= 12 {
+		warning := m.devkitResult.Warnings[0]
+		if len(m.devkitResult.Warnings) > 1 {
+			warning += fmt.Sprintf(" (+%d more)", len(m.devkitResult.Warnings)-1)
+		}
 		content = pinBottom(content, render.Warn("! ")+
-			render.Muted(truncate(m.devkitResult.Warnings[0], innerW-2)), rows)
+			render.Muted(truncate(warning, innerW-2)), rows)
 	}
 	return panel("Pull requests", action, content, width, height, true)
 }
 
 func (m model) devkitDownloadPanel(width, height int) string {
-	innerW, _ := panelInner(width, height, true)
+	innerW, rows := panelInner(width, height, true)
 	entries := m.filteredDevkits()
 	if len(entries) == 0 {
 		content := render.Muted("Select a package to see exactly what will be downloaded.")
@@ -352,37 +353,48 @@ func (m model) devkitDownloadPanel(width, height int) string {
 	entry := entries[sel]
 	var b strings.Builder
 	b.WriteString(render.Bold(entry.ID) + "  " + render.Warn("unmerged PR code") + "\n")
-	b.WriteString(render.Muted(wrap(entry.PackageName, innerW)) + "\n\n")
+	if rows >= 5 {
+		b.WriteString(render.Muted(wrap(entry.PackageName, innerW)) + "\n")
+	}
+	if rows >= 14 {
+		b.WriteString("\n")
+	}
 	b.WriteString(definition("Version", entry.Version, innerW) + "\n")
-	b.WriteString(definition("Commit", entry.Commit, innerW) + "\n")
-	b.WriteString(definition("Author", entry.Author, innerW) + "\n")
-	if !entry.PublishedAt.IsZero() {
-		b.WriteString(definition("Published", relativeTime(entry.PublishedAt), innerW) + "\n")
+	if rows >= 14 {
+		b.WriteString(definition("Commit", entry.Commit, innerW) + "\n")
+		b.WriteString(definition("Author", entry.Author, innerW) + "\n")
+		if !entry.PublishedAt.IsZero() {
+			b.WriteString(definition("Published", relativeTime(entry.PublishedAt), innerW) + "\n")
+		}
+		b.WriteString("\n")
 	}
-	if entry.ChecksumSHA256 != "" {
-		b.WriteString(definition("SHA-256", truncate(entry.ChecksumSHA256, 24), innerW) + "\n")
-	}
-	b.WriteString("\n")
 	if download, ok := m.downloads[entry.ID+"@"+entry.Version]; ok {
-		b.WriteString(render.Pass("✓ downloaded") + "\n" +
-			render.Muted(wrap(download.Path, innerW)) + "\n" +
-			definition("SHA-256", truncate(download.ChecksumSHA256, 24), innerW) + "\n")
+		b.WriteString(render.Pass("✓ downloaded") + "\n")
+		if rows >= 8 {
+			b.WriteString(render.Muted(wrap(download.Path, innerW)) + "\n" +
+				definition("SHA-256", truncate(download.ChecksumSHA256, 24), innerW) + "\n")
+		}
 	} else if m.devkitBusy {
 		b.WriteString(render.AccentText("Downloading and verifying checksum…") + "\n")
-	} else {
-		b.WriteString(render.Muted("Checksum and package metadata are verified before installation.") + "\n")
+	} else if rows >= 6 {
+		b.WriteString(render.Muted(wrap("Checksum and package metadata are verified before installation.", innerW)) + "\n")
 	}
-	if m.devkitStatus != "" && !strings.Contains(m.devkitStatus, "published devkit") {
+	if rows >= 8 && m.devkitStatus != "" && !strings.Contains(m.devkitStatus, "published devkit") {
 		b.WriteString("\n" + wrap(m.devkitStatus, innerW) + "\n")
 	}
-	b.WriteString("\n" + definition("Install to", m.options.DownloadDir, innerW) + "\n")
-	if entry.PRURL != "" {
+	if rows >= 14 {
+		b.WriteString("\n" + definition("Install to", m.options.DownloadDir, innerW) + "\n")
+	}
+	if rows >= 15 && entry.PRURL != "" {
 		b.WriteString(definition("Pull request", entry.PRURL, innerW) + "\n")
 	}
-	_, rows := panelInner(width, height, true)
 	actions := render.AccentText("d") + " download selected    " +
 		render.AccentText("a") + " download this PR"
-	return panel("Download", "", pinBottom(b.String(), actions, rows), width, height, false)
+	if lipgloss.Width(actions) > innerW {
+		actions = render.AccentText("d") + " download\n" +
+			render.AccentText("a") + " download this PR"
+	}
+	return panel("Download", "", pinBottom(strings.TrimSuffix(b.String(), "\n"), actions, rows), width, height, false)
 }
 
 // --- Extensions: a card grid. Versions and compatibility are the
@@ -425,6 +437,9 @@ func (m model) extensionsPage(width, height int) string {
 	}
 	cardW := (innerW - (cols-1)*2) / cols
 	cardH := 9
+	if rows < 14 {
+		cardH = max(5, rows-4)
+	}
 	sel := min(max(m.sel[TabExtensions], 0), len(m.extensions)-1)
 	selected := m.extensions[sel]
 	detailLines := m.extensionDetailLines(selected, innerW, rows-cardH-1)
@@ -470,8 +485,12 @@ func (m model) extensionDetailLines(status extension.Status, innerW, budget int)
 	}
 	ready := ""
 	if len(status.Warnings) > 0 {
+		warning := status.Warnings[0]
+		if len(status.Warnings) > 1 {
+			warning += fmt.Sprintf(" (+%d more)", len(status.Warnings)-1)
+		}
 		lines = append(lines,
-			render.Warn("! ")+truncate(status.Warnings[0], innerW-2))
+			render.Warn("! ")+truncate(warning, innerW-2))
 	} else if status.Supported {
 		ready = render.Pass("✓ ") + "ready to load"
 		lines = append(lines, ready)
@@ -665,6 +684,9 @@ func (m model) serviceOverviewPage(width, height int) string {
 
 	restH := height - kpiH - 1
 	leftW, rightW := splitWidths(width, 46, 38, 38)
+	if restH < 14 {
+		return exactBlock(kpis+"\n"+m.serviceHealthPanel(width, restH), width, height)
+	}
 	if width < 92 {
 		topH := restH * 55 / 100
 		return exactBlock(kpis+"\n"+m.serviceHealthPanel(width, topH)+"\n"+
@@ -856,7 +878,15 @@ func (m model) serviceChatPage(width, height int) string {
 	if len(lines) > transcriptRows {
 		lines = lines[len(lines)-transcriptRows:]
 	}
-	prompt := "› " + m.chatInput
+	chatInput := m.chatInput
+	if lipgloss.Width(chatInput) > innerW-6 {
+		runes := []rune(chatInput)
+		keep := max(1, innerW-7)
+		if keep < len(runes) {
+			chatInput = "…" + string(runes[len(runes)-keep:])
+		}
+	}
+	prompt := "› " + chatInput
 	if m.chatTyping {
 		prompt += render.AccentText("▌")
 	} else if m.chatInput == "" {
@@ -901,7 +931,9 @@ func (m model) doctorPage(width, height int) string {
 	}
 	groupsH := height - summaryH
 	var groups string
-	if width < 92 {
+	if groupsH < 18 {
+		groups = m.doctorGroupPanel("Checks", m.checks, 0, width, groupsH)
+	} else if width < 92 {
 		topH := groupsH / 2
 		groups = m.doctorGroupPanel("Development", m.checks[:5], 0, width, topH) + "\n" +
 			m.doctorGroupPanel("Service", m.checks[5:], 5, width, groupsH-topH)
@@ -959,12 +991,18 @@ func (m model) doctorGroupPanel(title string, checks []checkState, offset, width
 func (m model) modal() string {
 	switch {
 	case m.help:
-		width := min(max(52, m.width*62/100), max(52, m.width-8))
-		return modalBox("Help", m.helpText(width-6), width)
+		width := min(max(52, m.width*62/100), max(24, m.width-4))
+		content := m.helpText(width - 6)
+		maxLines := max(3, m.height-7)
+		if lines := strings.Split(content, "\n"); len(lines) > maxLines {
+			content = strings.Join(lines[:maxLines], "\n") +
+				"\n" + render.Muted("... esc closes help")
+		}
+		return modalBox("Help", content, width)
 	case m.tab == TabDevkits && m.devkitFiltering:
 		return m.filterModal()
 	case m.tab == TabExtensions && m.scaffoldTyping:
-		width := min(max(52, m.width*48/100), max(52, m.width-8))
+		width := min(max(52, m.width*48/100), max(24, m.width-4))
 		content := inputField(m.scaffoldInput, "extensions/my-extension", width-6) +
 			"\n\n" + render.Muted("Creates manifest.lua, functions.lua, and the extension entrypoint.") +
 			"\n\n" + render.Muted("enter create · esc cancel")
@@ -978,6 +1016,12 @@ func inputField(value, placeholder string, width int) string {
 	text := value
 	if text == "" {
 		text = render.Muted(placeholder)
+	} else if lipgloss.Width(text) > width-6 {
+		runes := []rune(text)
+		keep := max(1, width-7)
+		if keep < len(runes) {
+			text = "…" + string(runes[len(runes)-keep:])
+		}
 	}
 	return strings.Join(selectedOutline(render.AccentText("› ")+text+render.AccentText("▌"), width), "\n")
 }
@@ -988,7 +1032,7 @@ func modalBox(title, content string, width int) string {
 }
 
 func (m model) filterModal() string {
-	width := min(max(58, m.width*52/100), max(58, m.width-8))
+	width := min(max(58, m.width*52/100), max(24, m.width-4))
 	innerW := width - 6
 	entries := m.filteredDevkits()
 	var b strings.Builder
@@ -999,14 +1043,20 @@ func (m model) filterModal() string {
 	} else {
 		b.WriteString(render.Muted(fmt.Sprintf("%d match(es)", len(entries))) + "\n")
 		sel := min(max(m.sel[TabDevkits], 0), len(entries)-1)
-		start := max(0, min(sel-2, len(entries)-5))
-		end := min(len(entries), start+5)
+		visible := 5
+		if m.height < 18 {
+			visible = 1
+		} else if m.height < 24 {
+			visible = 2
+		}
+		start := max(0, min(sel-2, len(entries)-visible))
+		end := min(len(entries), start+visible)
 		for i := start; i < end; i++ {
 			entry := entries[i]
 			line := fmt.Sprintf("PR #%d  %-18s %s", entry.PRNumber,
 				truncate(entry.ID, 18), render.Muted(entry.PRState+" · "+entry.Version))
 			if i == sel {
-				b.WriteString("\n" + render.AccentText("│ ") + render.Bold(line))
+				b.WriteString("\n" + strings.Join(selectedOutline(render.Bold(line), innerW), "\n"))
 			} else {
 				b.WriteString("\n  " + line)
 			}

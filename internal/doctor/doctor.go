@@ -120,6 +120,14 @@ func Run(ctx context.Context, c *client.Client, deep bool, onCheck func(Check)) 
 		add(Check{Name: "readiness", State: Fail, Detail: err.Error()})
 	case ready.StatusCode == http.StatusOK:
 		add(Check{Name: "readiness", State: Pass, Detail: "providers ready", Latency: ready.Latency})
+	case ready.StatusCode != http.StatusServiceUnavailable:
+		code, message, _ := client.ParseError(ready.Body)
+		add(Check{
+			Name: "readiness", State: Fail,
+			Detail:  fmt.Sprintf("HTTP %d %s: %s", ready.StatusCode, code, message),
+			Hint:    "the readiness endpoint did not answer as the service contract expects; check --url and the service logs",
+			Latency: ready.Latency,
+		})
 	default:
 		code, message, _ := client.ParseError(ready.Body)
 		add(Check{
@@ -145,7 +153,7 @@ func Run(ctx context.Context, c *client.Client, deep bool, onCheck func(Check)) 
 		add(Check{Name: "metrics", State: Skip, Detail: "blocked by auth"})
 	case metricsResult.StatusCode != http.StatusOK:
 		code, message, _ := client.ParseError(metricsResult.Body)
-		add(Check{Name: "auth", State: Pass, Detail: "token accepted or not required", Latency: metricsResult.Latency})
+		add(Check{Name: "auth", State: Skip, Detail: "could not verify auth from a failed /metrics response", Latency: metricsResult.Latency})
 		add(Check{
 			Name: "metrics", State: Fail,
 			Detail:  fmt.Sprintf("HTTP %d %s: %s", metricsResult.StatusCode, code, message),

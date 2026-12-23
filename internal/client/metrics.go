@@ -2,6 +2,7 @@ package client
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,7 +37,8 @@ type Metrics struct {
 
 // ParseMetrics parses the Prometheus text format the service renders.
 func ParseMetrics(text string) (*Metrics, error) {
-	metrics := &Metrics{}
+	metrics := &Metrics{Requests: []RouteCount{}, ChatOperations: []ChatCount{}}
+	seen := map[string]bool{}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -45,6 +47,15 @@ func ParseMetrics(text string) (*Metrics, error) {
 		name, labels, value, err := parseSample(line)
 		if err != nil {
 			return nil, err
+		}
+		switch name {
+		case "aither_http_requests_total", "aither_chat_operations_total",
+			"aither_http_in_flight", "aither_http_rejected_busy_total":
+			key := name + "\x00" + labels["route"] + "\x00" + labels["status"] + "\x00" + labels["result"]
+			if seen[key] {
+				return nil, fmt.Errorf("duplicate metrics sample: %q", line)
+			}
+			seen[key] = true
 		}
 		switch name {
 		case "aither_http_requests_total":
@@ -85,18 +96,12 @@ func parseSample(line string) (string, map[string]string, int64, error) {
 	labels := map[string]string{}
 	rest := line
 	if open := strings.Index(line, "{"); open >= 0 {
-		closeIdx := strings.Index(line, "}")
-		if closeIdx < open {
+		closeIdx, parsed, err := parseLabels(line[open:])
+		if err != nil {
 			return "", nil, 0, fmt.Errorf("malformed metrics line: %q", line)
 		}
-		for _, pair := range strings.Split(line[open+1:closeIdx], ",") {
-			key, value, found := strings.Cut(pair, "=")
-			if !found {
-				return "", nil, 0, fmt.Errorf("malformed metrics label: %q", pair)
-			}
-			labels[strings.TrimSpace(key)] = strings.Trim(strings.TrimSpace(value), `"`)
-		}
-		rest = line[:open] + " " + strings.TrimSpace(line[closeIdx+1:])
+		labels = parsed
+		rest = line[:open] + " " + strings.TrimSpace(line[open+closeIdx+1:])
 	}
 	fields := strings.Fields(rest)
 	if len(fields) != 2 {
@@ -105,10 +110,103 @@ func parseSample(line string) (string, map[string]string, int64, error) {
 	value, err := strconv.ParseInt(fields[1], 10, 64)
 	if err != nil {
 		floatValue, floatErr := strconv.ParseFloat(fields[1], 64)
-		if floatErr != nil {
+		if floatErr != nil || math.IsNaN(floatValue) || math.IsInf(floatValue, 0) ||
+			floatValue != math.Trunc(floatValue) {
 			return "", nil, 0, fmt.Errorf("malformed metrics value: %q", line)
 		}
 		value = int64(floatValue)
 	}
+	if value < 0 {
+		return "", nil, 0, fmt.Errorf("negative metrics value: %q", line)
+	}
 	return fields[0], labels, value, nil
+}
+
+// parseLabels parses {key="value",...} at the start of text and
+// returns the index of the closing brace. Label values follow the
+// Prometheus quoted-string escapes, so commas and braces inside a
+// value do not split the sample.
+func parseLabels(text string) (int, map[string]string, error) {
+	labels := map[string]string{}
+	pos := 1
+	skipSpace := func() {
+		for pos < len(text) && (text[pos] == ' ' || text[pos] == '\t') {
+			pos++
+		}
+	}
+	skipSpace()
+	if pos < len(text) && text[pos] == '}' {
+		return pos, labels, nil
+	}
+	for {
+		skipSpace()
+		start := pos
+		for pos < len(text) && (text[pos] == '_' ||
+			(text[pos] >= 'a' && text[pos] <= 'z') ||
+			(text[pos] >= 'A' && text[pos] <= 'Z') ||
+			(text[pos] >= '0' && text[pos] <= '9')) {
+			pos++
+		}
+		if start == pos {
+			return 0, nil, fmt.Errorf("missing label name")
+		}
+		key := text[start:pos]
+		skipSpace()
+		if pos >= len(text) || text[pos] != '=' {
+			return 0, nil, fmt.Errorf("missing label equals")
+		}
+		pos++
+		skipSpace()
+		if pos >= len(text) || text[pos] != '"' {
+			return 0, nil, fmt.Errorf("missing label quote")
+		}
+		pos++
+		var value strings.Builder
+		closed := false
+		for pos < len(text) {
+			switch text[pos] {
+			case '"':
+				pos++
+				closed = true
+			case '\\':
+				pos++
+				if pos >= len(text) {
+					return 0, nil, fmt.Errorf("unterminated label escape")
+				}
+				switch text[pos] {
+				case 'n':
+					value.WriteByte('\n')
+				case '\\':
+					value.WriteByte('\\')
+				case '"':
+					value.WriteByte('"')
+				default:
+					return 0, nil, fmt.Errorf("unknown label escape")
+				}
+				pos++
+			default:
+				value.WriteByte(text[pos])
+				pos++
+			}
+			if closed {
+				break
+			}
+		}
+		if !closed {
+			return 0, nil, fmt.Errorf("unterminated label value")
+		}
+		if _, duplicate := labels[key]; duplicate {
+			return 0, nil, fmt.Errorf("duplicate label %q", key)
+		}
+		labels[key] = value.String()
+		skipSpace()
+		if pos < len(text) && text[pos] == ',' {
+			pos++
+			continue
+		}
+		if pos < len(text) && text[pos] == '}' {
+			return pos, labels, nil
+		}
+		return 0, nil, fmt.Errorf("missing label separator")
+	}
 }

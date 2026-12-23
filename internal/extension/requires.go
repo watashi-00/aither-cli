@@ -59,7 +59,7 @@ func (r Requirement) SatisfiedBy(version string) bool {
 }
 
 var requirementPattern = regexp.MustCompile(
-	`^([A-Za-z][A-Za-z0-9_.-]*?)(?:\s*(>=|<=|>|<|=)\s*([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?))?$`)
+	`^([A-Za-z][A-Za-z0-9_.-]*?)(?:\s*(>=|<=|>|<|=)\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?))?$`)
 
 // ParseRequirement parses one requires entry.
 func ParseRequirement(text string) (Requirement, error) {
@@ -94,24 +94,8 @@ func (r Requirement) validate() error {
 	return nil
 }
 
-var requiresFieldPattern = regexp.MustCompile(`(?m)(?:^|[{,;])\s*requires\s*=`)
-
-// parseRequires reads the requires list of a manifest as literal
-// data. The rest of the manifest keeps the field based parsing it
-// already had; only this list needs table structure.
-func parseRequires(content []byte) ([]Requirement, error) {
-	matches := requiresFieldPattern.FindAllIndex(content, -1)
-	if len(matches) == 0 {
-		return nil, nil
-	}
-	if len(matches) > 1 {
-		return nil, fmt.Errorf("manifest declares requires more than once")
-	}
-	parser := &luaParser{source: string(content), pos: matches[0][1]}
-	value, err := parser.parseValue(0)
-	if err != nil {
-		return nil, fmt.Errorf("manifest requires must be a list of requirement strings: %w", err)
-	}
+// parseRequires reads the requires list of a manifest table literal.
+func parseRequires(value luaValue) ([]Requirement, error) {
 	if value.kind != luaTable {
 		return nil, fmt.Errorf("manifest requires must be a list of requirement strings")
 	}

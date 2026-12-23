@@ -35,14 +35,16 @@ func NormalizeName(name string) (string, error) {
 }
 
 // NameFromPath derives the default extension name from the target
-// directory, matching the former Lua scaffold in the runtime repo.
+// directory, resolving "." and ".." to the directory they name.
 func NameFromPath(directory string) string {
-	trimmed := strings.TrimRight(directory, `/\`)
-	base := trimmed
-	if index := strings.LastIndexAny(trimmed, `/\`); index >= 0 {
-		base = trimmed[index+1:]
+	if directory == "" {
+		directory = "."
 	}
-	if base == "" || base == "." || base == ".." {
+	if absolute, err := filepath.Abs(directory); err == nil {
+		directory = absolute
+	}
+	base := filepath.Base(directory)
+	if base == "" || base == "." || base == string(filepath.Separator) {
 		return "aither-extension"
 	}
 	return base
@@ -65,9 +67,10 @@ func DefaultOptions() Options {
 	}
 }
 
-// Write creates the scaffold files in directory, which must already
-// exist. It returns the extension slug. No existing file is overwritten:
-// every target is checked before the first write.
+// Write creates the scaffold files in directory, creating the
+// directory when needed. It returns the extension slug. No existing
+// file is overwritten: every target is checked before the first
+// write, and a failed write removes the files this call created.
 func Write(directory, name string) (string, error) {
 	return WriteWithOptions(directory, name, DefaultOptions())
 }
@@ -179,22 +182,40 @@ assert(result.message == "scaffold works")
 `},
 	}
 
+	if info, err := os.Stat(directory); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("extension path %s is not a directory", directory)
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		return "", fmt.Errorf("could not create extension directory %s: %w", directory, err)
+	}
 	for _, file := range files {
 		if _, err := os.Stat(filepath.Join(directory, file.name)); err == nil {
 			return "", fmt.Errorf("refusing to overwrite existing file: %s", file.name)
+		}
+	}
+	var created []string
+	cleanup := func() {
+		for _, path := range created {
+			_ = os.Remove(path)
 		}
 	}
 	for _, file := range files {
 		path := filepath.Join(directory, file.name)
 		handle, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err != nil {
+			cleanup()
 			return "", fmt.Errorf("could not create %s: %w", file.name, err)
 		}
+		created = append(created, path)
 		if _, err := handle.WriteString(file.content); err != nil {
 			handle.Close()
+			cleanup()
 			return "", fmt.Errorf("could not write %s: %w", file.name, err)
 		}
 		if err := handle.Close(); err != nil {
+			cleanup()
 			return "", fmt.Errorf("could not close %s: %w", file.name, err)
 		}
 	}

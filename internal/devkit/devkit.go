@@ -60,38 +60,37 @@ func Catalog() []CatalogEntry {
 
 // PullRequest is the pull request a devkit version was built from.
 type PullRequest struct {
-	Number    int       `json:"number"`
-	Title     string    `json:"title"`
-	State     string    `json:"state"`
-	Author    string    `json:"author"`
-	URL       string    `json:"url"`
-	HeadSHA   string    `json:"head_sha"`
-	HeadRef   string    `json:"head_ref"`
-	UpdatedAt time.Time `json:"updated_at"`
-	MergedAt  time.Time `json:"merged_at,omitempty"`
+	Number    int        `json:"number"`
+	Title     string     `json:"title"`
+	State     string     `json:"state"`
+	Author    string     `json:"author"`
+	URL       string     `json:"url"`
+	HeadSHA   string     `json:"head_sha"`
+	HeadRef   string     `json:"head_ref"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	MergedAt  *time.Time `json:"merged_at,omitempty"`
 }
 
 // Entry is one published devkit version joined with its pull request.
 type Entry struct {
-	ID             string    `json:"id"`
-	Kind           string    `json:"kind"`
-	Platform       string    `json:"platform,omitempty"`
-	PackageType    string    `json:"package_type"`
-	PackageName    string    `json:"package_name"`
-	Version        string    `json:"version"`
-	BaseVersion    string    `json:"base_version"`
-	PRNumber       int       `json:"pr_number"`
-	Commit         string    `json:"commit"`
-	Author         string    `json:"author,omitempty"`
-	PRTitle        string    `json:"pr_title,omitempty"`
-	PRState        string    `json:"pr_state,omitempty"`
-	PRURL          string    `json:"pr_url,omitempty"`
-	HeadCommit     string    `json:"head_commit,omitempty"`
-	Current        bool      `json:"current"`
-	PublishedAt    time.Time `json:"published_at"`
-	PackageURL     string    `json:"package_url,omitempty"`
-	Integrity      string    `json:"integrity,omitempty"`
-	ChecksumSHA256 string    `json:"checksum_sha256,omitempty"`
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	Platform    string    `json:"platform,omitempty"`
+	PackageType string    `json:"package_type"`
+	PackageName string    `json:"package_name"`
+	Version     string    `json:"version"`
+	BaseVersion string    `json:"base_version"`
+	PRNumber    int       `json:"pr_number"`
+	Commit      string    `json:"commit"`
+	Author      string    `json:"author,omitempty"`
+	PRTitle     string    `json:"pr_title,omitempty"`
+	PRState     string    `json:"pr_state,omitempty"`
+	PRURL       string    `json:"pr_url,omitempty"`
+	HeadCommit  string    `json:"head_commit,omitempty"`
+	Current     bool      `json:"current"`
+	PublishedAt time.Time `json:"published_at"`
+	PackageURL  string    `json:"package_url,omitempty"`
+	Integrity   string    `json:"integrity,omitempty"`
 
 	downloadURL string
 	catalog     CatalogEntry
@@ -145,16 +144,21 @@ func ParseVersion(version string) (base string, pr int, commit string, ok bool) 
 	return match[1], pr, strings.ToLower(match[3]), true
 }
 
-// FormatVersion builds the package version for one pull request build.
-func FormatVersion(base string, pr int, commit string) string {
-	if len(commit) > 12 {
-		commit = commit[:12]
-	}
-	return fmt.Sprintf("%s-pr.%d.%s", base, pr, strings.ToLower(commit))
-}
-
 func (f Filter) matches(entry Entry) bool {
 	if f.PR > 0 && entry.PRNumber != f.PR {
+		return false
+	}
+	switch f.State {
+	case "", "all":
+	case "open":
+		if entry.PRState != "open" {
+			return false
+		}
+	case "closed":
+		if entry.PRState != "closed" && entry.PRState != "merged" {
+			return false
+		}
+	default:
 		return false
 	}
 	if f.Version != "" && !strings.Contains(entry.Version, f.Version) {
@@ -202,7 +206,17 @@ func SelectLatest(entries []Entry, ids []string) ([]Entry, error) {
 		}
 	}
 	sorted := append([]Entry(nil), entries...)
-	sortEntries(sorted)
+	// Newest means most recently published for each devkit, not the
+	// highest pull request number in a broad selection.
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if !sorted[i].PublishedAt.Equal(sorted[j].PublishedAt) {
+			return sorted[i].PublishedAt.After(sorted[j].PublishedAt)
+		}
+		if sorted[i].PRNumber != sorted[j].PRNumber {
+			return sorted[i].PRNumber > sorted[j].PRNumber
+		}
+		return sorted[i].Version > sorted[j].Version
+	})
 	selected := map[string]Entry{}
 	for _, entry := range sorted {
 		if len(wanted) > 0 && !wanted[entry.ID] {

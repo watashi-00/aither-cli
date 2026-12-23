@@ -85,9 +85,12 @@ func (c *Client) Get(ctx context.Context, path string) (*Result, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > 4<<20 {
+		return nil, fmt.Errorf("service response from %s exceeds %d bytes", path, 4<<20)
 	}
 	return &Result{StatusCode: resp.StatusCode, Latency: latency, Body: body}, nil
 }
@@ -177,8 +180,9 @@ func ScanSSE(r io.Reader, onEvent func(StreamEvent)) error {
 	scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	var eventType string
 	var data strings.Builder
+	var flushErr error
 	flush := func() {
-		if eventType == "" && data.Len() == 0 {
+		if flushErr != nil || (eventType == "" && data.Len() == 0) {
 			return
 		}
 		event := StreamEvent{Type: eventType}
@@ -188,17 +192,30 @@ func ScanSSE(r io.Reader, onEvent func(StreamEvent)) error {
 			var delta struct {
 				Content string `json:"content"`
 			}
-			_ = json.Unmarshal([]byte(raw), &delta)
+			if err := json.Unmarshal([]byte(raw), &delta); err != nil {
+				flushErr = fmt.Errorf("malformed delta event: %w", err)
+				return
+			}
 			event.Content = delta.Content
 		case "completed":
 			var response ChatResponse
-			if err := json.Unmarshal([]byte(raw), &response); err == nil {
-				event.Response = &response
+			if err := json.Unmarshal([]byte(raw), &response); err != nil {
+				flushErr = fmt.Errorf("malformed completed event: %w", err)
+				return
 			}
+			event.Response = &response
 		case "error":
-			code, message, _ := ParseError([]byte(raw))
+			code, message, ok := ParseError([]byte(raw))
+			if !ok {
+				flushErr = fmt.Errorf("malformed error event: %s", raw)
+				return
+			}
 			event.ErrCode = code
 			event.ErrMsg = message
+		default:
+			eventType = ""
+			data.Reset()
+			return
 		}
 		onEvent(event)
 		eventType = ""
@@ -219,5 +236,8 @@ func ScanSSE(r io.Reader, onEvent func(StreamEvent)) error {
 		}
 	}
 	flush()
+	if flushErr != nil {
+		return flushErr
+	}
 	return scanner.Err()
 }

@@ -42,32 +42,32 @@ func (c *Client) Download(ctx context.Context, entry Entry, dir string, force bo
 	if dir == "" {
 		dir = filepath.Join(".aither", "devkits")
 	}
+	filename := artifactFilename(entry)
+	targetDir := filepath.Join(dir, fmt.Sprintf("pr-%d", entry.PRNumber), entry.Version, entry.ID)
+	target := filepath.Join(targetDir, filename)
+	if filename != "" && !force {
+		if _, err := os.Stat(target); err == nil {
+			return DownloadResult{}, fmt.Errorf("%s already exists; pass --force to replace it", target)
+		}
+	}
 	var (
 		content  []byte
-		filename string
 		checksum string
 		err      error
 	)
 	switch entry.PackageType {
 	case "npm":
-		content, filename, checksum, err = c.downloadNPM(ctx, entry)
+		content, checksum, err = c.downloadNPM(ctx, entry)
 	case "maven":
-		content, filename, checksum, err = c.downloadMaven(ctx, entry)
+		content, checksum, err = c.downloadMaven(ctx, entry)
 	default:
 		return DownloadResult{}, fmt.Errorf("unsupported devkit package type %q", entry.PackageType)
 	}
 	if err != nil {
 		return DownloadResult{}, err
 	}
-	entry.ChecksumSHA256 = checksum
-
-	targetDir := filepath.Join(dir, fmt.Sprintf("pr-%d", entry.PRNumber), entry.Version, entry.ID)
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return DownloadResult{}, err
-	}
-	target := filepath.Join(targetDir, filename)
-	if _, err := os.Stat(target); err == nil && !force {
-		return DownloadResult{}, fmt.Errorf("%s already exists; pass --force to replace it", target)
 	}
 	if err := writeFileAtomic(target, content, force); err != nil {
 		return DownloadResult{}, err
@@ -121,46 +121,61 @@ func (c *Client) downloadBytes(ctx context.Context, rawURL string) ([]byte, erro
 	return content, nil
 }
 
-func (c *Client) downloadNPM(ctx context.Context, entry Entry) ([]byte, string, string, error) {
+func artifactFilename(entry Entry) string {
+	switch entry.PackageType {
+	case "npm":
+		return fmt.Sprintf("%s-%s.tgz", entry.ID, entry.Version)
+	case "maven":
+		return fmt.Sprintf("%s-%s.jar", entry.catalog.ArtifactID, entry.Version)
+	default:
+		return ""
+	}
+}
+
+func (c *Client) downloadNPM(ctx context.Context, entry Entry) ([]byte, string, error) {
 	downloadURL := entry.downloadURL
 	integrity := entry.Integrity
 	if downloadURL == "" || integrity == "" {
 		versions, err := c.npmVersions(ctx, entry.catalog.PackageName)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", err
 		}
 		version, ok := versions[entry.Version]
 		if !ok {
-			return nil, "", "", fmt.Errorf("npm registry has no %s@%s", entry.catalog.PackageName, entry.Version)
+			return nil, "", fmt.Errorf("npm registry has no %s@%s", entry.catalog.PackageName, entry.Version)
 		}
 		downloadURL = version.Dist.Tarball
 		integrity = version.Dist.Integrity
 	}
 	if downloadURL == "" {
-		return nil, "", "", fmt.Errorf("npm metadata for %s@%s has no tarball", entry.catalog.PackageName, entry.Version)
+		return nil, "", fmt.Errorf("npm metadata for %s@%s has no tarball", entry.catalog.PackageName, entry.Version)
 	}
 	if integrity == "" {
-		return nil, "", "", fmt.Errorf("npm metadata for %s@%s has no integrity checksum", entry.catalog.PackageName, entry.Version)
+		return nil, "", fmt.Errorf("npm metadata for %s@%s has no integrity checksum", entry.catalog.PackageName, entry.Version)
 	}
 	content, err := c.downloadBytes(ctx, downloadURL)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
 	if err := verifyIntegrity(content, integrity); err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
-	metadata, err := npmMetadata(content)
+	metadata, packageName, packageVersion, err := npmMetadata(content)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", err
+	}
+	if packageName != entry.catalog.PackageName || packageVersion != entry.Version {
+		return nil, "", fmt.Errorf(
+			"npm tarball is %s@%s, not selected %s@%s",
+			packageName, packageVersion, entry.catalog.PackageName, entry.Version)
 	}
 	if err := validateMetadata(metadata, entry); err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
-	filename := fmt.Sprintf("%s-%s.tgz", entry.ID, entry.Version)
-	return content, filename, sha256Hex(content), nil
+	return content, sha256Hex(content), nil
 }
 
-func (c *Client) downloadMaven(ctx context.Context, entry Entry) ([]byte, string, string, error) {
+func (c *Client) downloadMaven(ctx context.Context, entry Entry) ([]byte, string, error) {
 	groupPath := strings.ReplaceAll(entry.catalog.GroupID, ".", "/")
 	base := fmt.Sprintf("%s/%s/%s/%s/%s/%s/%s-%s.jar",
 		strings.TrimRight(c.MavenRegistry, "/"),
@@ -169,31 +184,37 @@ func (c *Client) downloadMaven(ctx context.Context, entry Entry) ([]byte, string
 		entry.catalog.ArtifactID, entry.Version)
 	sidecar, err := c.downloadBytes(ctx, base+".sha256")
 	if err != nil {
-		return nil, "", "", fmt.Errorf("read SHA-256 sidecar: %w", err)
+		return nil, "", fmt.Errorf("read SHA-256 sidecar: %w", err)
 	}
 	expected := strings.Fields(string(sidecar))
 	if len(expected) == 0 || len(expected[0]) != 64 {
-		return nil, "", "", fmt.Errorf("SHA-256 sidecar for %s is malformed", entry.Version)
+		return nil, "", fmt.Errorf("SHA-256 sidecar for %s is malformed", entry.Version)
+	}
+	if len(expected) > 1 {
+		listed := strings.TrimPrefix(expected[1], "*")
+		if listed != artifactFilename(entry) {
+			return nil, "", fmt.Errorf(
+				"SHA-256 sidecar names %s, not %s", listed, artifactFilename(entry))
+		}
 	}
 	content, err := c.downloadBytes(ctx, base)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
 	checksum := sha256Hex(content)
 	if !strings.EqualFold(checksum, expected[0]) {
-		return nil, "", "", fmt.Errorf(
+		return nil, "", fmt.Errorf(
 			"SHA-256 mismatch for %s: sidecar %s, downloaded %s",
 			entry.Version, strings.ToLower(expected[0]), checksum)
 	}
 	metadata, err := jarMetadata(content)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
 	if err := validateMetadata(metadata, entry); err != nil {
-		return nil, "", "", err
+		return nil, "", err
 	}
-	filename := fmt.Sprintf("%s-%s.jar", entry.catalog.ArtifactID, entry.Version)
-	return content, filename, checksum, nil
+	return content, checksum, nil
 }
 
 func verifyIntegrity(content []byte, integrity string) error {
@@ -223,10 +244,10 @@ func verifyIntegrity(content []byte, integrity string) error {
 	return nil
 }
 
-func npmMetadata(content []byte) (Metadata, error) {
+func npmMetadata(content []byte) (Metadata, string, string, error) {
 	gzipReader, err := gzip.NewReader(bytes.NewReader(content))
 	if err != nil {
-		return Metadata{}, fmt.Errorf("read npm tarball: %w", err)
+		return Metadata{}, "", "", fmt.Errorf("read npm tarball: %w", err)
 	}
 	defer gzipReader.Close()
 	tarReader := tar.NewReader(gzipReader)
@@ -236,7 +257,7 @@ func npmMetadata(content []byte) (Metadata, error) {
 			break
 		}
 		if err != nil {
-			return Metadata{}, fmt.Errorf("read npm tarball: %w", err)
+			return Metadata{}, "", "", fmt.Errorf("read npm tarball: %w", err)
 		}
 		if header.Name != "package/package.json" {
 			continue
@@ -247,14 +268,14 @@ func npmMetadata(content []byte) (Metadata, error) {
 			Metadata Metadata `json:"aitherDevkit"`
 		}
 		if err := json.NewDecoder(io.LimitReader(tarReader, 1<<20)).Decode(&payload); err != nil {
-			return Metadata{}, fmt.Errorf("read package.json in npm tarball: %w", err)
+			return Metadata{}, "", "", fmt.Errorf("read package.json in npm tarball: %w", err)
 		}
 		if payload.Metadata.ID == "" {
-			return Metadata{}, fmt.Errorf("npm tarball has no aitherDevkit metadata")
+			return Metadata{}, "", "", fmt.Errorf("npm tarball has no aitherDevkit metadata")
 		}
-		return payload.Metadata, nil
+		return payload.Metadata, payload.Name, payload.Version, nil
 	}
-	return Metadata{}, fmt.Errorf("npm tarball has no package/package.json")
+	return Metadata{}, "", "", fmt.Errorf("npm tarball has no package/package.json")
 }
 
 func jarMetadata(content []byte) (Metadata, error) {
@@ -289,7 +310,10 @@ func validateMetadata(metadata Metadata, entry Entry) error {
 			"embedded devkit metadata does not match selected version %s: %+v",
 			entry.Version, metadata)
 	}
-	if entry.Author != "" && metadata.Author != "" && metadata.Author != entry.Author {
+	if metadata.Author == "" {
+		return fmt.Errorf("embedded devkit metadata has no author")
+	}
+	if entry.Author != "" && metadata.Author != entry.Author {
 		return fmt.Errorf(
 			"embedded devkit author %s does not match pull request author %s",
 			metadata.Author, entry.Author)
