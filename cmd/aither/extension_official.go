@@ -43,7 +43,8 @@ func officialListCmd(cfg *config.Config) *cobra.Command {
 		Use:   "list",
 		Short: "List installed extensions, or official ones with --official",
 		Long: "list shows the extensions installed under --dir, checking " +
-			"each manifest without executing it. With --official it " +
+			"each manifest and typed function declaration without " +
+			"executing them. With --official it " +
 			"discovers the extensions of the official repository " +
 			"(watashi-00/aither-extensions) from GitHub itself: the " +
 			"highest release per name, plus directories on main that " +
@@ -99,6 +100,7 @@ func officialListCmd(cfg *config.Config) *cobra.Command {
 				fmt.Printf("%s %s · Aither %s · compatibility %d · %s\n",
 					status.Manifest.Name, status.Manifest.Version,
 					status.Manifest.AitherVersion, status.Manifest.Compatibility, state)
+				printDeclaredFunctions(status, "  ")
 			}
 			return nil
 		},
@@ -129,7 +131,12 @@ func officialInstallCmd(cfg *config.Config) *cobra.Command {
 			"development snapshot: the <name>/ directory of main at " +
 			"its current head commit, downloaded as the codeload " +
 			"archive of that exact commit, and reports the commit. " +
-			"A checksum mismatch or an invalid manifest installs " +
+			"Dependencies declared in the manifest requires list " +
+			"resolve recursively from the same official repository " +
+			"and install before the extension that requires them; " +
+			"a dependency already installed at a satisfying version " +
+			"is kept. A checksum mismatch, an invalid manifest, or a " +
+			"missing, incompatible, or cyclic dependency installs " +
 			"nothing. An existing installation is refused unless " +
 			"--force is passed.",
 		Args: cobra.ExactArgs(1),
@@ -156,6 +163,22 @@ func officialInstallCmd(cfg *config.Config) *cobra.Command {
 				result.Status.Manifest.Compatibility)
 			for _, warning := range result.Status.Warnings {
 				fmt.Println(render.Warn("warning: ") + warning)
+			}
+			if len(result.Dependencies) > 0 {
+				fmt.Println("Dependencies:")
+				for _, dependency := range result.Dependencies {
+					state := "installed"
+					if dependency.AlreadyInstalled {
+						state = "already installed"
+					} else if dependency.Source == "dev" {
+						state = "installed from main at commit " + dependency.Commit
+					}
+					fmt.Printf("  %s %s · %s · %s\n",
+						dependency.Name, dependency.Version, state, dependency.Path)
+					for _, warning := range dependency.Status.Warnings {
+						fmt.Println("  " + render.Warn("warning: ") + warning)
+					}
+				}
 			}
 			return nil
 		},
@@ -188,4 +211,21 @@ func listInstalledExtensions(dir string) ([]extension.Status, error) {
 		return statuses[i].Manifest.Name < statuses[j].Manifest.Name
 	})
 	return statuses, nil
+}
+
+// printDeclaredFunctions reports the typed functions an extension
+// declared, one signature per line with its description when it
+// has one. Nothing is printed for an extension without a
+// declaration.
+func printDeclaredFunctions(status extension.Status, indent string) {
+	if len(status.Functions) == 0 {
+		return
+	}
+	fmt.Println(indent + "Functions:")
+	for _, function := range status.Functions {
+		fmt.Printf("%s  %s\n", indent, function.Signature())
+		if function.Description != "" {
+			fmt.Printf("%s      %s\n", indent, function.Description)
+		}
+	}
 }

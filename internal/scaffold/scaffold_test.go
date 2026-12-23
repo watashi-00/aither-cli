@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/watashi-00/aither-cli/internal/extension"
 )
 
 func TestWriteScaffoldsExtensionWithoutOverwriting(t *testing.T) {
@@ -27,6 +29,7 @@ func TestWriteScaffoldsExtensionWithoutOverwriting(t *testing.T) {
 	for _, want := range []string{
 		"manifest.lua",
 		"init.lua",
+		"functions.lua",
 		"aither-sample-search-1.0.0-1.rockspec",
 		"test_extension.lua",
 	} {
@@ -42,6 +45,8 @@ func TestWriteScaffoldsExtensionWithoutOverwriting(t *testing.T) {
 		`version = "1.0.0"`,
 		`aither_version = "0.7.0"`,
 		`compatibility = 1`,
+		`functions = "functions"`,
+		`requires = {}`,
 	} {
 		if !strings.Contains(string(manifest), want) {
 			t.Fatalf("manifest missing %s:\n%s", want, manifest)
@@ -56,6 +61,29 @@ func TestWriteScaffoldsExtensionWithoutOverwriting(t *testing.T) {
 	}
 	if !strings.Contains(string(rockspec), "aither.extensions.sample_search") {
 		t.Fatalf("rockspec does not name the module:\n%s", rockspec)
+	}
+	if !strings.Contains(string(rockspec), `"aither.extensions.sample_search.functions"`) ||
+		!strings.Contains(string(rockspec), `"functions.lua"`) {
+		t.Fatalf("rockspec does not include the functions module:\n%s", rockspec)
+	}
+	declaration, err := os.ReadFile(filepath.Join(directory, "functions.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	functions, err := extension.ParseFunctions(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(functions) != 1 ||
+		functions[0].Signature() != "run(message?: string) -> table{message: string}" {
+		t.Fatalf("scaffold functions = %+v", functions)
+	}
+	status, err := extension.CheckPath(directory, extension.CurrentCompatibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Functions) != 1 || status.Manifest.Functions != "functions" {
+		t.Fatalf("scaffold status = %+v", status)
 	}
 	if _, err := Write(directory, "sample-search"); err == nil ||
 		!strings.Contains(err.Error(), "refusing to overwrite") {

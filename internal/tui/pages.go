@@ -426,7 +426,9 @@ func (m model) extensionsPage(width, height int) string {
 	cardW := (innerW - (cols-1)*2) / cols
 	cardH := 9
 	sel := min(max(m.sel[TabExtensions], 0), len(m.extensions)-1)
-	detailH := 5
+	selected := m.extensions[sel]
+	detailLines := m.extensionDetailLines(selected, innerW, rows-cardH-1)
+	detailH := max(5, len(detailLines)+1)
 	gridRows := max(1, (rows-detailH-1)/cardH)
 	startRow := sel / cols
 	if startRow >= gridRows {
@@ -452,21 +454,84 @@ func (m model) extensionsPage(width, height int) string {
 			break
 		}
 	}
-	selected := m.extensions[sel]
-	detail := render.Muted("Manifest  ") + truncate(selected.Manifest.Path, innerW-10)
-	if len(selected.Warnings) > 0 {
-		detail += "\n" + render.Warn("! ") + truncate(selected.Warnings[0], innerW-2)
-	} else if selected.Supported {
-		detail += "\n" + render.Pass("✓ ") + "ready to load"
-	}
-	if m.extensionStatus != "" {
-		detail += "\n" + truncate(m.extensionStatus, innerW)
-	}
-	for _, err := range m.extensionErrors {
-		detail += "\n" + render.Fail("! ") + truncate(err, innerW-2)
-	}
+	detail := strings.Join(detailLines, "\n")
 	content := pinBottom(strings.Join(grid, "\n"), render.Rule(innerW)+"\n"+detail, rows)
 	return panel("Extensions", action, content, width, height, true)
+}
+
+// extensionDetailLines is the strip below the card grid for the
+// selected extension: manifest path, state, the typed functions it
+// declared when it has a declaration, and scan status. budget is
+// the lines available next to one card row; the function list
+// shrinks to fit it instead of pushing the grid off the panel.
+func (m model) extensionDetailLines(status extension.Status, innerW, budget int) []string {
+	lines := []string{
+		render.Muted("Manifest  ") + truncate(status.Manifest.Path, innerW-10),
+	}
+	ready := ""
+	if len(status.Warnings) > 0 {
+		lines = append(lines,
+			render.Warn("! ")+truncate(status.Warnings[0], innerW-2))
+	} else if status.Supported {
+		ready = render.Pass("✓ ") + "ready to load"
+		lines = append(lines, ready)
+	}
+	var trailing []string
+	if m.extensionStatus != "" {
+		trailing = append(trailing, truncate(m.extensionStatus, innerW))
+	}
+	for _, err := range m.extensionErrors {
+		trailing = append(trailing, render.Fail("! ")+truncate(err, innerW-2))
+	}
+	functionBudget := budget - len(lines) - len(trailing)
+	if functionBudget < 1 && ready != "" && len(status.Functions) > 0 {
+		// The declaration matters more than the ready line when
+		// the panel is short.
+		lines = lines[:len(lines)-1]
+		functionBudget++
+	}
+	lines = append(lines, extensionFunctionLines(status, innerW, functionBudget)...)
+	return append(lines, trailing...)
+}
+
+// extensionFunctionLines renders the declared functions of the
+// selected extension: name, parameters, and return as a signature,
+// with the description when the declaration carries one.
+func extensionFunctionLines(status extension.Status, innerW, budget int) []string {
+	if len(status.Functions) == 0 || budget < 1 {
+		return nil
+	}
+	entry := func(function extension.FunctionDecl, more int) string {
+		line := "  " + function.Signature()
+		if function.Description != "" {
+			line += " · " + function.Description
+		}
+		if more > 0 {
+			line += fmt.Sprintf(" (+%d more)", more)
+		}
+		return truncate(line, innerW)
+	}
+	if budget == 1 {
+		return []string{truncate(
+			"Functions: "+strings.TrimSpace(entry(status.Functions[0],
+				len(status.Functions)-1)), innerW)}
+	}
+	lines := []string{render.Muted("Functions")}
+	shown := min(len(status.Functions), budget-1)
+	if shown < len(status.Functions) && budget >= 3 {
+		shown = budget - 2
+	}
+	for i := 0; i < shown; i++ {
+		more := 0
+		if i == shown-1 && budget < 3 {
+			more = len(status.Functions) - shown
+		}
+		lines = append(lines, entry(status.Functions[i], more))
+	}
+	if hidden := len(status.Functions) - shown; hidden > 0 && budget >= 3 {
+		lines = append(lines, render.Muted(fmt.Sprintf("  +%d more", hidden)))
+	}
+	return lines
 }
 
 func (m model) extensionCard(status extension.Status, width, height int, selected bool) string {
@@ -901,7 +966,7 @@ func (m model) modal() string {
 	case m.tab == TabExtensions && m.scaffoldTyping:
 		width := min(max(52, m.width*48/100), max(52, m.width-8))
 		content := inputField(m.scaffoldInput, "extensions/my-extension", width-6) +
-			"\n\n" + render.Muted("Creates manifest.lua and the extension entrypoint.") +
+			"\n\n" + render.Muted("Creates manifest.lua, functions.lua, and the extension entrypoint.") +
 			"\n\n" + render.Muted("enter create · esc cancel")
 		return modalBox("New extension", content, width)
 	default:
