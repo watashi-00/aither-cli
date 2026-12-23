@@ -120,3 +120,15 @@ func TestParseManifestWithoutRequires(t *testing.T) {
 		t.Fatalf("requires = %+v", manifest.Requires)
 	}
 }
+
+func TestManifestSelfRequirementIsExactNameOnly(t *testing.T) {
+	other := manifestWith("com.other.metrics", "1.0.0", 1, "dev.aither.metrics >= 1.0.0")
+	if _, err := Parse([]byte(other)); err != nil {
+		t.Fatalf("requiring another namespace with the same final segment: %v", err)
+	}
+	self := manifestWith("dev.aither.metrics", "1.0.0", 1, "dev.aither.metrics >= 1.0.0")
+	if _, err := Parse([]byte(self)); err == nil ||
+		!strings.Contains(err.Error(), "must not require itself") {
+		t.Fatalf("exact self requirement error = %v", err)
+	}
+}

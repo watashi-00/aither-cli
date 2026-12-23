@@ -85,7 +85,7 @@ func makeTarGz(t *testing.T, entries []tarEntry) []byte {
 func releaseTarball(t *testing.T, name, version string) []byte {
 	t.Helper()
 	return makeTarGz(t, []tarEntry{
-		{name: "manifest.lua", content: officialManifest("io.github.watashi-00."+name, version)},
+		{name: "manifest.lua", content: officialManifest("dev.aither."+name, version)},
 		{name: "init.lua", content: officialInit},
 		{name: "lib/util.lua", content: "return {}\n"},
 	})
@@ -232,10 +232,10 @@ func TestOfficialListMergesReleasesAndDevDirectories(t *testing.T) {
 	fake.releases = append(fake.releases, fakeRelease{tag: "v9.9.9"}) // not an extension release
 	draft := fakeRelease{tag: "metrics-v2.0.0", draft: true}
 	fake.releases = append(fake.releases, draft)
-	manifest := officialManifest("io.github.watashi-00.tracing", "0.3.0")
+	manifest := officialManifest("dev.aither.tracing", "0.3.0")
 	fake.devDirs["tracing"] = &manifest
 	fake.devDirs["scripts"] = nil // directory without a manifest
-	metricsManifest := officialManifest("io.github.watashi-00.metrics", "1.11.0")
+	metricsManifest := officialManifest("dev.aither.metrics", "1.11.0")
 	fake.devDirs["metrics"] = &metricsManifest
 
 	entries, err := fake.client().List(context.Background())
@@ -283,7 +283,7 @@ func TestOfficialInstallRelease(t *testing.T) {
 		t.Fatalf("files = %v", result.Files)
 	}
 	if !result.Status.Supported ||
-		result.Status.Manifest.Name != "io.github.watashi-00.metrics" ||
+		result.Status.Manifest.Name != "dev.aither.metrics" ||
 		!strings.HasSuffix(result.Status.Manifest.Path, filepath.Join("metrics", "manifest.lua")) {
 		t.Fatalf("status = %+v", result.Status)
 	}
@@ -365,7 +365,7 @@ func TestOfficialInstallMissingChecksumAsset(t *testing.T) {
 func TestOfficialInstallRejectsUnsafeTarball(t *testing.T) {
 	manifest := tarEntry{
 		name:    "manifest.lua",
-		content: officialManifest("io.github.watashi-00.metrics", "1.2.0"),
+		content: officialManifest("dev.aither.metrics", "1.2.0"),
 	}
 	cases := []struct {
 		name  string
@@ -412,9 +412,9 @@ func TestOfficialInstallRejectsManifestMismatch(t *testing.T) {
 		name     string
 		manifest string
 	}{
-		{"version differs from tag", officialManifest("io.github.watashi-00.metrics", "1.2.1")},
-		{"name differs", officialManifest("io.github.watashi-00.other", "1.2.0")},
-		{"invalid manifest", "return { name = \"io.github.watashi-00.metrics\" }\n"},
+		{"version differs from tag", officialManifest("dev.aither.metrics", "1.2.1")},
+		{"name differs", officialManifest("dev.aither.other", "1.2.0")},
+		{"invalid manifest", "return { name = \"dev.aither.metrics\" }\n"},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -447,7 +447,7 @@ func devArchive(t *testing.T, entries []tarEntry) []byte {
 	prefixed := []tarEntry{
 		{name: prefix + "README.md", content: "repository readme\n"},
 		{name: prefix + "other/manifest.lua",
-			content: officialManifest("io.github.watashi-00.other", "9.9.9")},
+			content: officialManifest("dev.aither.other", "9.9.9")},
 	}
 	for _, entry := range entries {
 		entry.name = prefix + entry.name
@@ -458,7 +458,7 @@ func devArchive(t *testing.T, entries []tarEntry) []byte {
 
 func TestOfficialInstallDevFallback(t *testing.T) {
 	fake := newFakeGitHub(t)
-	manifest := officialManifest("io.github.watashi-00.metrics", "0.1.0")
+	manifest := officialManifest("dev.aither.metrics", "0.1.0")
 	fake.devDirs["metrics"] = &manifest
 	fake.archive = devArchive(t, []tarEntry{
 		{name: "metrics/manifest.lua", content: manifest},
@@ -500,7 +500,7 @@ func TestOfficialInstallDevFallback(t *testing.T) {
 
 func TestOfficialInstallDevFallbackRejectsTraversal(t *testing.T) {
 	fake := newFakeGitHub(t)
-	manifest := officialManifest("io.github.watashi-00.metrics", "0.1.0")
+	manifest := officialManifest("dev.aither.metrics", "0.1.0")
 	fake.devDirs["metrics"] = &manifest
 	fake.archive = devArchive(t, []tarEntry{
 		{name: "metrics/manifest.lua", content: manifest},
@@ -521,7 +521,7 @@ func TestOfficialInstallDevFallbackRejectsTraversal(t *testing.T) {
 func TestOfficialInstallNotFound(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addRelease("tracing", "0.3.0")
-	manifest := officialManifest("io.github.watashi-00.metrics", "0.1.0")
+	manifest := officialManifest("dev.aither.metrics", "0.1.0")
 	fake.devDirs["metrics"] = &manifest
 	_, err := fake.client().Install(context.Background(), "missing", t.TempDir(), false)
 	if err == nil || !strings.Contains(err.Error(), "available: metrics, tracing") {
