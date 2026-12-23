@@ -132,9 +132,12 @@ func statusCmd(cfg *config.Config) *cobra.Command {
 				defer cancel()
 				snapshot := tui.FetchSnapshot(ctx, c)
 				if cfg.JSON {
-					return printJSON(snapshot)
+					if err := printJSON(snapshot); err != nil {
+						return err
+					}
+				} else {
+					fmt.Print(render.SnapshotText(snapshot))
 				}
-				fmt.Print(render.SnapshotText(snapshot))
 				if snapshot.Error != "" {
 					return fmt.Errorf("%s", snapshot.Error)
 				}
