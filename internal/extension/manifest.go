@@ -165,15 +165,14 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("manifest aither_api range %q is empty", m.LegacyAPI)
 		}
 	}
-	ownShortName := Requirement{Name: m.Name}.ShortName()
 	for _, requirement := range m.Requires {
 		if err := requirement.validate(); err != nil {
 			return err
 		}
-		// Official resolution identifies an extension by the final
-		// name segment, so requiring another namespace with the same
-		// final segment is still a self requirement to the resolver.
-		if requirement.ShortName() == ownShortName {
+		// Identity is the full manifest name, so requiring the same
+		// final segment under another namespace is a requirement on
+		// a different extension, not on itself.
+		if requirement.Name == m.Name {
 			return fmt.Errorf("manifest must not require itself: %q", requirement.String())
 		}
 	}

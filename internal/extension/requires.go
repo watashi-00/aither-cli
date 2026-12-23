@@ -26,8 +26,10 @@ func (r Requirement) String() string {
 }
 
 // ShortName is the final name segment, which is how the official
-// repository names the extension: "dev.aither.metrics" resolves to
-// the official "metrics".
+// repository and the install directory name the extension:
+// "dev.aither.metrics" is looked up as the official "metrics". The
+// identity a requirement declares is the full Name; another
+// namespace with the same final segment is a different extension.
 func (r Requirement) ShortName() string {
 	if index := strings.LastIndex(r.Name, "."); index >= 0 {
 		return r.Name[index+1:]

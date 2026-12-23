@@ -76,9 +76,9 @@ func assertNothingInstalled(t *testing.T, dir string) {
 func TestOfficialInstallResolvesDependenciesRecursively(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
 	fake.addReleaseManifest("metrics", "0.2.0", manifestWith(
-		"io.github.watashi-00.metrics", "0.2.0", 1, "dev.aither.logging >= 1.0.0"))
+		"dev.aither.metrics", "0.2.0", 1, "dev.aither.logging >= 1.0.0"))
 	fake.addRelease("logging", "1.1.0")
 	dir := filepath.Join(t.TempDir(), "extensions")
 	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
@@ -108,14 +108,14 @@ func TestOfficialInstallResolvesDependenciesRecursively(t *testing.T) {
 func TestOfficialInstallKeepsSatisfyingInstalledDependency(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
 	fake.addRelease("metrics", "1.0.0")
 	fake.addRelease("logging", "1.1.0")
 	dir := filepath.Join(t.TempDir(), "extensions")
 	// Installed metrics satisfies the restriction and itself
 	// requires logging, which is not installed yet.
 	writeInstalled(t, dir, "metrics", manifestWith(
-		"io.github.watashi-00.metrics", "0.5.0", 1, "dev.aither.logging >= 1.0.0"),
+		"dev.aither.metrics", "0.5.0", 1, "dev.aither.logging >= 1.0.0"),
 		"-- local metrics\n")
 	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
 	if err != nil {
@@ -143,11 +143,11 @@ func TestOfficialInstallKeepsSatisfyingInstalledDependency(t *testing.T) {
 func TestOfficialInstallReplacesUnsatisfyingInstalledDependency(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
 	fake.addRelease("metrics", "0.2.0")
 	dir := filepath.Join(t.TempDir(), "extensions")
 	writeInstalled(t, dir, "metrics",
-		officialManifest("io.github.watashi-00.metrics", "0.0.5"), "-- old metrics\n")
+		officialManifest("dev.aither.metrics", "0.0.5"), "-- old metrics\n")
 	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
 	if err != nil {
 		t.Fatal(err)
@@ -168,11 +168,11 @@ func TestOfficialInstallReplacesUnsatisfyingInstalledDependency(t *testing.T) {
 func TestOfficialInstallMissingDependencyInstallsNothing(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.ghost >= 1.0.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.ghost >= 1.0.0"))
 	dir := filepath.Join(t.TempDir(), "extensions")
 	_, err := fake.client().Install(context.Background(), "dashboard", dir, false)
 	if err == nil ||
-		!strings.Contains(err.Error(), "io.github.watashi-00.dashboard") ||
+		!strings.Contains(err.Error(), "dev.aither.dashboard") ||
 		!strings.Contains(err.Error(), `"dev.aither.ghost >= 1.0.0"`) ||
 		!strings.Contains(err.Error(), "not found in the official repository") {
 		t.Fatalf("error = %v", err)
@@ -183,7 +183,7 @@ func TestOfficialInstallMissingDependencyInstallsNothing(t *testing.T) {
 func TestOfficialInstallIncompatibleDependencyInstallsNothing(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
 	fake.addRelease("metrics", "0.2.0")
 	dir := filepath.Join(t.TempDir(), "extensions")
 	_, err := fake.client().Install(context.Background(), "dashboard", dir, false)
@@ -199,7 +199,7 @@ func TestOfficialInstallIncompatibleDependencyInstallsNothing(t *testing.T) {
 func TestOfficialInstallPicksHighestSatisfyingDependencyVersion(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics < 2.0.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics < 2.0.0"))
 	fake.addRelease("metrics", "2.0.0")
 	fake.addRelease("metrics", "1.5.0")
 	dir := filepath.Join(t.TempDir(), "extensions")
@@ -215,12 +215,12 @@ func TestOfficialInstallPicksHighestSatisfyingDependencyVersion(t *testing.T) {
 func TestOfficialInstallDiamondConstraintsRestartSelection(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1,
+		"dev.aither.dashboard", "1.0.0", 1,
 		"dev.aither.left >= 1.0.0", "dev.aither.right >= 1.0.0"))
 	fake.addReleaseManifest("left", "1.0.0", manifestWith(
-		"io.github.watashi-00.left", "1.0.0", 1, "dev.aither.shared >= 1.0.0"))
+		"dev.aither.left", "1.0.0", 1, "dev.aither.shared >= 1.0.0"))
 	fake.addReleaseManifest("right", "1.0.0", manifestWith(
-		"io.github.watashi-00.right", "1.0.0", 1, "dev.aither.shared < 2.0.0"))
+		"dev.aither.right", "1.0.0", 1, "dev.aither.shared < 2.0.0"))
 	fake.addRelease("shared", "2.0.0")
 	fake.addRelease("shared", "1.5.0")
 	dir := filepath.Join(t.TempDir(), "extensions")
@@ -240,9 +240,9 @@ func TestOfficialInstallDiamondConstraintsRestartSelection(t *testing.T) {
 func TestOfficialInstallDependencyCycleInstallsNothing(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("alpha", "1.0.0", manifestWith(
-		"io.github.watashi-00.alpha", "1.0.0", 1, "dev.aither.beta >= 1.0.0"))
+		"dev.aither.alpha", "1.0.0", 1, "dev.aither.beta >= 1.0.0"))
 	fake.addReleaseManifest("beta", "1.0.0", manifestWith(
-		"io.github.watashi-00.beta", "1.0.0", 1, "dev.aither.alpha >= 1.0.0"))
+		"dev.aither.beta", "1.0.0", 1, "dev.aither.alpha >= 1.0.0"))
 	dir := filepath.Join(t.TempDir(), "extensions")
 	_, err := fake.client().Install(context.Background(), "alpha", dir, false)
 	if err == nil || !strings.Contains(err.Error(), "cycle") ||
@@ -255,9 +255,9 @@ func TestOfficialInstallDependencyCycleInstallsNothing(t *testing.T) {
 func TestOfficialInstallIncompatibleDependencyCompatibility(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
 	fake.addReleaseManifest("metrics", "0.2.0", manifestWith(
-		"io.github.watashi-00.metrics", "0.2.0", 99))
+		"dev.aither.metrics", "0.2.0", 99))
 	dir := filepath.Join(t.TempDir(), "extensions")
 	_, err := fake.client().Install(context.Background(), "dashboard", dir, false)
 	if err == nil ||
@@ -271,8 +271,8 @@ func TestOfficialInstallIncompatibleDependencyCompatibility(t *testing.T) {
 func TestOfficialInstallDevDependency(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.tracing >= 0.1.0"))
-	manifest := officialManifest("io.github.watashi-00.tracing", "0.3.0")
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.tracing >= 0.1.0"))
+	manifest := officialManifest("dev.aither.tracing", "0.3.0")
 	fake.devDirs["tracing"] = &manifest
 	fake.archive = devArchive(t, []tarEntry{
 		{name: "tracing/manifest.lua", content: manifest},
@@ -297,7 +297,7 @@ func TestOfficialInstallDevDependency(t *testing.T) {
 func TestOfficialInstallInvalidInstalledDependencyNeedsForce(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
 	fake.addRelease("metrics", "0.2.0")
 	dir := filepath.Join(t.TempDir(), "extensions")
 	writeInstalled(t, dir, "metrics", "return { name = \"broken\" }\n", "-- broken\n")
@@ -321,11 +321,11 @@ func TestOfficialInstallInvalidInstalledDependencyNeedsForce(t *testing.T) {
 func TestOfficialInstallFallsBackToCompatibleDependencyVersion(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
 	fake.addReleaseManifest("metrics", "2.0.0", manifestWith(
-		"io.github.watashi-00.metrics", "2.0.0", 99))
+		"dev.aither.metrics", "2.0.0", 99))
 	fake.addReleaseManifest("metrics", "1.0.0", manifestWith(
-		"io.github.watashi-00.metrics", "1.0.0", 1))
+		"dev.aither.metrics", "1.0.0", 1))
 	dir := filepath.Join(t.TempDir(), "extensions")
 	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
 	if err != nil {
@@ -352,11 +352,11 @@ func TestOfficialListPrefersStableReleaseOverPrerelease(t *testing.T) {
 func TestOfficialInstallFallsBackToCompatiblePrerelease(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
-		"io.github.watashi-00.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
 	fake.addReleaseManifest("metrics", "2.0.0", manifestWith(
-		"io.github.watashi-00.metrics", "2.0.0", 99))
+		"dev.aither.metrics", "2.0.0", 99))
 	fake.addReleaseManifest("metrics", "1.5.0-beta.1", manifestWith(
-		"io.github.watashi-00.metrics", "1.5.0-beta.1", 1))
+		"dev.aither.metrics", "1.5.0-beta.1", 1))
 	dir := filepath.Join(t.TempDir(), "extensions")
 	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
 	if err != nil {
@@ -364,6 +364,251 @@ func TestOfficialInstallFallsBackToCompatiblePrerelease(t *testing.T) {
 	}
 	if len(result.Dependencies) != 1 ||
 		result.Dependencies[0].Version != "1.5.0-beta.1" {
+		t.Fatalf("dependencies = %+v", result.Dependencies)
+	}
+}
+
+func dependencyVersions(result InstallResult) map[string]string {
+	versions := map[string]string{}
+	for _, dependency := range result.Dependencies {
+		versions[dependency.Name] = dependency.Version
+	}
+	return versions
+}
+
+func TestOfficialInstallBacktracksWhenTransitiveDependencyFails(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
+	fake.addReleaseManifest("metrics", "2.0.0", manifestWith(
+		"dev.aither.metrics", "2.0.0", 1, "dev.aither.logging >= 99.0.0"))
+	fake.addReleaseManifest("metrics", "1.0.0", manifestWith(
+		"dev.aither.metrics", "1.0.0", 1, "dev.aither.logging >= 1.0.0"))
+	fake.addReleaseManifest("logging", "1.0.0", manifestWith(
+		"dev.aither.logging", "1.0.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := dependencyVersions(result)
+	if versions["metrics"] != "1.0.0" || versions["logging"] != "1.0.0" {
+		t.Fatalf("dependencies = %+v", result.Dependencies)
+	}
+}
+
+func TestOfficialInstallBacktracksRetractingAbandonedConstraints(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1,
+		"dev.aither.left >= 1.0.0", "dev.aither.right >= 1.0.0"))
+	fake.addReleaseManifest("left", "2.0.0", manifestWith(
+		"dev.aither.left", "2.0.0", 1, "dev.aither.shared >= 2.0.0"))
+	fake.addReleaseManifest("left", "1.0.0", manifestWith(
+		"dev.aither.left", "1.0.0", 1, "dev.aither.shared >= 1.0.0"))
+	fake.addReleaseManifest("right", "1.0.0", manifestWith(
+		"dev.aither.right", "1.0.0", 1, "dev.aither.shared < 2.0.0"))
+	fake.addReleaseManifest("shared", "2.0.0", manifestWith(
+		"dev.aither.shared", "2.0.0", 1))
+	fake.addReleaseManifest("shared", "1.5.0", manifestWith(
+		"dev.aither.shared", "1.5.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := dependencyVersions(result)
+	if versions["left"] != "1.0.0" || versions["shared"] != "1.5.0" ||
+		versions["right"] != "1.0.0" {
+		t.Fatalf("dependencies = %+v", result.Dependencies)
+	}
+}
+
+func TestOfficialInstallBacktracksRootVersion(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "2.0.0", manifestWith(
+		"dev.aither.dashboard", "2.0.0", 1, "dev.aither.metrics >= 99.0.0"))
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
+	fake.addReleaseManifest("metrics", "1.0.0", manifestWith(
+		"dev.aither.metrics", "1.0.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Version != "1.0.0" || dependencyVersions(result)["metrics"] != "1.0.0" {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestOfficialInstallBacktrackingExhaustedInstallsNothing(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
+	fake.addReleaseManifest("metrics", "2.0.0", manifestWith(
+		"dev.aither.metrics", "2.0.0", 1, "dev.aither.logging >= 99.0.0"))
+	fake.addReleaseManifest("metrics", "1.0.0", manifestWith(
+		"dev.aither.metrics", "1.0.0", 1, "dev.aither.logging >= 98.0.0"))
+	fake.addReleaseManifest("logging", "1.0.0", manifestWith(
+		"dev.aither.logging", "1.0.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	_, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err == nil || !strings.Contains(err.Error(), "dev.aither.logging") {
+		t.Fatalf("error = %v", err)
+	}
+	assertNothingInstalled(t, dir)
+}
+
+func TestOfficialInstallBacktracksAroundDependencyCycle(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("alpha", "1.0.0", manifestWith(
+		"dev.aither.alpha", "1.0.0", 1, "dev.aither.beta >= 1.0.0"))
+	fake.addReleaseManifest("beta", "2.0.0", manifestWith(
+		"dev.aither.beta", "2.0.0", 1, "dev.aither.alpha >= 1.0.0"))
+	fake.addReleaseManifest("beta", "1.0.0", manifestWith(
+		"dev.aither.beta", "1.0.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	result, err := fake.client().Install(context.Background(), "alpha", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dependencyVersions(result)["beta"] != "1.0.0" {
+		t.Fatalf("dependencies = %+v", result.Dependencies)
+	}
+}
+
+func TestOfficialInstallDistinctNamespacesDoNotMerge(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1,
+		"dev.aither.metrics >= 1.0.0", "com.other.metrics >= 1.0.0"))
+	fake.addReleaseManifest("metrics", "1.0.0", manifestWith(
+		"dev.aither.metrics", "1.0.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	_, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err == nil || !strings.Contains(err.Error(), "com.other.metrics") {
+		t.Fatalf("error = %v", err)
+	}
+	assertNothingInstalled(t, dir)
+}
+
+func TestOfficialInstallNamespaceCollisionOnInstallDirectory(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1,
+		"dev.aither.metrics >= 1.0.0", "com.other.metrics >= 1.0.0"))
+	fake.addReleaseManifest("metrics", "2.0.0", manifestWith(
+		"com.other.metrics", "2.0.0", 1))
+	fake.addReleaseManifest("metrics", "1.0.0", manifestWith(
+		"dev.aither.metrics", "1.0.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	_, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err == nil ||
+		!strings.Contains(err.Error(), "dev.aither.metrics") ||
+		!strings.Contains(err.Error(), "com.other.metrics") {
+		t.Fatalf("error = %v", err)
+	}
+	assertNothingInstalled(t, dir)
+}
+
+func TestOfficialInstallInstalledForeignNamespaceIsNotKept(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
+	fake.addReleaseManifest("metrics", "0.2.0", manifestWith(
+		"dev.aither.metrics", "0.2.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	writeInstalled(t, dir, "metrics", manifestWith(
+		"com.other.metrics", "5.0.0", 1), "-- foreign metrics\n")
+	client := fake.client()
+	if _, err := client.Install(context.Background(), "dashboard", dir, false); err == nil ||
+		!strings.Contains(err.Error(), "com.other.metrics") ||
+		!strings.Contains(err.Error(), "--force") {
+		t.Fatalf("error = %v", err)
+	}
+	marker, err := os.ReadFile(filepath.Join(dir, "metrics", "init.lua"))
+	if err != nil || string(marker) != "-- foreign metrics\n" {
+		t.Fatalf("foreign installation touched: %q, %v", marker, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dashboard")); !os.IsNotExist(err) {
+		t.Fatalf("dashboard installed despite namespace conflict, stat err = %v", err)
+	}
+	result, err := client.Install(context.Background(), "dashboard", dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dependencyVersions(result)["metrics"] != "0.2.0" {
+		t.Fatalf("dependencies = %+v", result.Dependencies)
+	}
+	manifest, err := Load(filepath.Join(dir, "metrics"))
+	if err != nil || manifest.Name != "dev.aither.metrics" {
+		t.Fatalf("installed manifest = %+v, %v", manifest, err)
+	}
+}
+
+func TestOfficialInstallBacktracksSharedVersionOnLateConstraint(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.left >= 1.0.0"))
+	fake.addReleaseManifest("left", "1.0.0", manifestWith(
+		"dev.aither.left", "1.0.0", 1,
+		"dev.aither.shared >= 1.0.0", "dev.aither.right >= 1.0.0"))
+	fake.addReleaseManifest("right", "1.0.0", manifestWith(
+		"dev.aither.right", "1.0.0", 1, "dev.aither.shared < 2.0.0"))
+	fake.addReleaseManifest("shared", "2.0.0", manifestWith(
+		"dev.aither.shared", "2.0.0", 1))
+	fake.addReleaseManifest("shared", "1.5.0", manifestWith(
+		"dev.aither.shared", "1.5.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dependencyVersions(result)["shared"] != "1.5.0" {
+		t.Fatalf("dependencies = %+v", result.Dependencies)
+	}
+}
+
+func TestOfficialInstallBacktracksFromInstalledCopyWithBrokenDependencies(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 1.0.0"))
+	fake.addReleaseManifest("metrics", "2.0.0", manifestWith(
+		"dev.aither.metrics", "2.0.0", 1, "dev.aither.logging >= 1.0.0"))
+	fake.addReleaseManifest("logging", "1.0.0", manifestWith(
+		"dev.aither.logging", "1.0.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	writeInstalled(t, dir, "metrics", manifestWith(
+		"dev.aither.metrics", "1.5.0", 1, "dev.aither.logging >= 99.0.0"),
+		"-- local metrics\n")
+	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := dependencyVersions(result)
+	if versions["metrics"] != "2.0.0" || versions["logging"] != "1.0.0" {
+		t.Fatalf("dependencies = %+v", result.Dependencies)
+	}
+}
+
+func TestOfficialInstallKeepsInstalledCopyUnderCustomDirectory(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.addReleaseManifest("dashboard", "1.0.0", manifestWith(
+		"dev.aither.dashboard", "1.0.0", 1, "dev.aither.metrics >= 0.1.0"))
+	fake.addReleaseManifest("metrics", "1.0.0", manifestWith(
+		"dev.aither.metrics", "1.0.0", 1))
+	dir := filepath.Join(t.TempDir(), "extensions")
+	writeInstalled(t, dir, "custom-metrics", manifestWith(
+		"dev.aither.metrics", "0.5.0", 1), "-- local metrics\n")
+	result, err := fake.client().Install(context.Background(), "dashboard", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Dependencies) != 1 ||
+		!result.Dependencies[0].AlreadyInstalled ||
+		result.Dependencies[0].Version != "0.5.0" ||
+		filepath.Base(result.Dependencies[0].Path) != "custom-metrics" {
 		t.Fatalf("dependencies = %+v", result.Dependencies)
 	}
 }

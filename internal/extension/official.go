@@ -188,9 +188,14 @@ func (c *OfficialClient) List(ctx context.Context) ([]OfficialEntry, error) {
 // into a staging directory with traversal, link, and size checks,
 // and validated against every declared restriction and the runtime
 // compatibility before anything is moved into place, so a missing,
-// incompatible, or cyclic dependency installs nothing. A dependency
-// already installed at a satisfying version is kept as is. An
-// existing dir/<name> is refused unless force is set.
+// incompatible, or cyclic dependency installs nothing. A requirement
+// names the full manifest name it needs; the final name segment only
+// locates the official extension, so another namespace with the same
+// final segment never satisfies it. Resolution backtracks over
+// version choices when a chosen version's own requirements cannot be
+// satisfied. A dependency already installed at a satisfying version
+// is kept as is. An existing dir/<name> is refused unless force is
+// set.
 func (c *OfficialClient) Install(ctx context.Context, name, dir string, force bool) (InstallResult, error) {
 	if err := validateOfficialName(name); err != nil {
 		return InstallResult{}, err

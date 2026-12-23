@@ -203,9 +203,17 @@ Docker deployments a bearer token is required unless
   unsupported manifest installs nothing and leaves a previous
   installation untouched. Dependencies declared in the manifest
   `requires` list resolve recursively from the same official
-  repository, by final name segment, and install before the extension
-  that requires them; a satisfying installed dependency is kept, and
-  a missing, incompatible, or cyclic dependency installs nothing.
+  repository and install before the extension that requires them. A
+  requirement names the full manifest name it needs
+  (`dev.aither.metrics >= 0.1.0`); the final name segment only says
+  where the official repository and the install directory keep it,
+  so another namespace with the same final segment is a different
+  extension and never silently satisfies the requirement. Resolution
+  backtracks over version choices: when the highest version of an
+  extension declares requirements nothing can satisfy, a lower
+  version whose requirements resolve is installed instead. A
+  satisfying installed dependency is kept, and a missing,
+  incompatible, or cyclic dependency installs nothing.
   An existing `<dir>/<name>` is refused unless
   `--force` replaces it after the new copy validates. The API and
   codeload base URLs default to GitHub and can be overridden with
