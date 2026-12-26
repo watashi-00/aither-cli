@@ -1001,6 +1001,12 @@ func (m model) modal() string {
 		return modalBox("Help", content, width)
 	case m.tab == TabDevkits && m.devkitFiltering:
 		return m.filterModal()
+	case m.tab == TabExtensions && m.installTyping:
+		width := min(max(52, m.width*48/100), max(24, m.width-4))
+		content := inputField(m.installInput, "official extension name", width-6) +
+			"\n\n" + render.Muted("Installs into extensions/ with checksum and dependency verification. Existing installs are not overwritten.") +
+			"\n\n" + render.Muted("enter install · esc cancel")
+		return modalBox("Install official extension", content, width)
 	case m.tab == TabExtensions && m.scaffoldTyping:
 		width := min(max(52, m.width*48/100), max(24, m.width-4))
 		content := inputField(m.scaffoldInput, "extensions/my-extension", width-6) +

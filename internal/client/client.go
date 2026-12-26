@@ -1,6 +1,7 @@
-// Package client is a read-only HTTP client for the Aither service mode.
-// It only calls observation routes: health, readiness, metrics, and the
-// chat stream. It never sends configuration or admin requests.
+// Package client is an HTTP client for the Aither service mode:
+// observation routes, chat and agent runs, document routes, and the
+// admin-scoped persistence retry. It never sends configuration or
+// extension hot-load requests; the service has no such routes.
 package client
 
 import (
@@ -17,10 +18,20 @@ import (
 	"github.com/watashi-00/aither-cli/internal/tokenurl"
 )
 
+// Tokens holds one bearer token per service scope. Token is the
+// legacy full-access or data-scope token and is the fallback for
+// every scope without its own token.
+type Tokens struct {
+	Token   string
+	Observe string
+	Tools   string
+	Admin   string
+}
+
 // Client talks to one Aither service instance.
 type Client struct {
 	baseURL string
-	token   string
+	tokens  Tokens
 	http    *http.Client
 }
 
@@ -29,11 +40,35 @@ type Client struct {
 // a plain-http remote URL with a token fails every request with a
 // clear error instead of sending the credential in clear text.
 func New(baseURL, token string) *Client {
+	return NewWithTokens(baseURL, Tokens{Token: token})
+}
+
+// NewWithTokens builds a client with scoped tokens. Every token is
+// only ever sent over TLS or to a loopback address.
+func NewWithTokens(baseURL string, tokens Tokens) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
-		token:   token,
+		tokens:  tokens,
 		http:    &http.Client{},
 	}
+}
+
+func (c *Client) tokenFor(scope string) string {
+	switch scope {
+	case "observe":
+		if c.tokens.Observe != "" {
+			return c.tokens.Observe
+		}
+	case "tools":
+		if c.tokens.Tools != "" {
+			return c.tokens.Tools
+		}
+	case "admin":
+		if c.tokens.Admin != "" {
+			return c.tokens.Admin
+		}
+	}
+	return c.tokens.Token
 }
 
 // BaseURL returns the service base URL without a trailing slash.
@@ -64,11 +99,16 @@ func ParseError(body []byte) (code, message string, ok bool) {
 }
 
 func (c *Client) request(ctx context.Context, method, path string, payload []byte) (*http.Response, time.Duration, error) {
+	return c.requestScope(ctx, method, path, payload, "data")
+}
+
+func (c *Client) requestScope(ctx context.Context, method, path string, payload []byte, scope string) (*http.Response, time.Duration, error) {
+	token := c.tokenFor(scope)
 	var body io.Reader
 	if payload != nil {
 		body = bytes.NewReader(payload)
 	}
-	if c.token != "" {
+	if token != "" {
 		if err := tokenurl.Check(c.baseURL + path); err != nil {
 			return nil, 0, err
 		}
@@ -80,8 +120,8 @@ func (c *Client) request(ctx context.Context, method, path string, payload []byt
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	start := time.Now()
 	resp, err := tokenurl.GuardRedirects(c.http).Do(req)
@@ -105,6 +145,55 @@ func (c *Client) Get(ctx context.Context, path string) (*Result, error) {
 	return &Result{StatusCode: resp.StatusCode, Latency: latency, Body: body}, nil
 }
 
+// GetScope performs a timed GET with the token for one scope.
+func (c *Client) GetScope(ctx context.Context, path, scope string) (*Result, error) {
+	resp, latency, err := c.requestScope(ctx, http.MethodGet, path, nil, scope)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 4<<20 {
+		return nil, fmt.Errorf("service response from %s exceeds %d bytes", path, 4<<20)
+	}
+	return &Result{StatusCode: resp.StatusCode, Latency: latency, Body: body}, nil
+}
+
+// PostJSON posts one JSON payload with the token for one scope and
+// returns the decoded response body. A non-2xx status is an error
+// carrying the service error code and message when present.
+func (c *Client) PostJSON(ctx context.Context, path, scope string, payload any) (json.RawMessage, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	resp, _, err := c.requestScope(ctx, http.MethodPost, path, raw, scope)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 4<<20 {
+		return nil, fmt.Errorf("service response from %s exceeds %d bytes", path, 4<<20)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if code, message, ok := ParseError(body); ok {
+			return nil, fmt.Errorf("service returned %d %s: %s", resp.StatusCode, code, message)
+		}
+		return nil, fmt.Errorf("service returned HTTP %d", resp.StatusCode)
+	}
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("service returned invalid JSON from %s", path)
+	}
+	return json.RawMessage(body), nil
+}
+
 // Health calls GET /healthz. The service answers {"status":"ok"}.
 func (c *Client) Health(ctx context.Context) (*Result, error) {
 	return c.Get(ctx, "/healthz")
@@ -118,7 +207,7 @@ func (c *Client) Ready(ctx context.Context) (*Result, error) {
 
 // Metrics calls GET /metrics and parses the Prometheus text exposition.
 func (c *Client) Metrics(ctx context.Context) (*Metrics, *Result, error) {
-	result, err := c.Get(ctx, "/metrics")
+	result, err := c.GetScope(ctx, "/metrics", "observe")
 	if err != nil {
 		return nil, nil, err
 	}

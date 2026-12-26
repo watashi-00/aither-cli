@@ -143,3 +143,50 @@ func TestScanSSEErrorEvent(t *testing.T) {
 		t.Fatalf("event = %+v", got)
 	}
 }
+
+func TestScopedTokensAndPostJSON(t *testing.T) {
+	seen := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen[r.URL.Path] = r.Header.Get("Authorization")
+		if r.URL.Path == "/v1/persistence/retry" {
+			_, _ = w.Write([]byte(`{"stores":[]}`))
+			return
+		}
+		if r.URL.Path == "/v1/documents/delete" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"insufficient_scope","message":"Bearer token does not carry the data scope"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer server.Close()
+	c := NewWithTokens(server.URL, Tokens{
+		Token: "data-token", Observe: "observe-token", Admin: "admin-token",
+	})
+	if _, err := c.PostJSON(context.Background(),
+		"/v1/persistence/retry", "admin", map[string]any{"force": true}); err != nil {
+		t.Fatal(err)
+	}
+	if seen["/v1/persistence/retry"] != "Bearer admin-token" {
+		t.Fatalf("admin authorization = %q", seen["/v1/persistence/retry"])
+	}
+	if _, err := c.GetScope(context.Background(), "/v1/persistence", "observe"); err != nil {
+		t.Fatal(err)
+	}
+	if seen["/v1/persistence"] != "Bearer observe-token" {
+		t.Fatalf("observe authorization = %q", seen["/v1/persistence"])
+	}
+	// Tools falls back to the data token when unset.
+	if _, err := c.PostJSON(context.Background(),
+		"/v1/agent/run", "tools", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if seen["/v1/agent/run"] != "Bearer data-token" {
+		t.Fatalf("tools fallback authorization = %q", seen["/v1/agent/run"])
+	}
+	_, err := c.PostJSON(context.Background(),
+		"/v1/documents/delete", "data", map[string]any{"ids": []string{"a"}})
+	if err == nil || !strings.Contains(err.Error(), "insufficient_scope") {
+		t.Fatalf("delete error = %v", err)
+	}
+}
