@@ -559,3 +559,46 @@ func TestSmallFrameAndModalGeometry(t *testing.T) {
 		}
 	}
 }
+
+func TestExtensionsInstallOfficialFlow(t *testing.T) {
+	installed := ""
+	reloaded := false
+	m := NewModelWithOptions(
+		client.New("http://127.0.0.1:8080", ""), time.Second, "dev",
+		TabExtensions, Options{
+			LoadExtensions: func(string) ([]extension.Status, []string) {
+				reloaded = true
+				return nil, nil
+			},
+			InstallExtension: func(name string) (string, error) {
+				installed = name
+				return "extensions/" + name, nil
+			},
+		})
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	updated, _ = updated.Update(key("i"))
+	if frame := updated.View(); !strings.Contains(frame, "Install official extension") {
+		t.Fatalf("install modal missing:\n%s", frame)
+	}
+	for _, r := range "metrics" {
+		updated, _ = updated.Update(key(string(r)))
+	}
+	updated, cmd := updated.Update(key("enter"))
+	if cmd == nil {
+		t.Fatal("enter did not start the install")
+	}
+	updated, reload := updated.Update(cmd())
+	if installed != "metrics" {
+		t.Fatalf("installed = %q", installed)
+	}
+	if frame := updated.View(); !strings.Contains(frame, "installed official extension metrics") {
+		t.Fatalf("install status missing:\n%s", frame)
+	}
+	if reload == nil {
+		t.Fatal("install did not reload the extension list")
+	}
+	_ = reload()
+	if !reloaded {
+		t.Fatal("extension list was not reloaded")
+	}
+}

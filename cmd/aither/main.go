@@ -1,6 +1,6 @@
 // Command aither is the Aither development CLI: pull request devkits,
-// extensions, service observation, and doctor checks. Service
-// observation is read-only; local actions are explicit.
+// extensions, service observation and document routes, agent runs,
+// and doctor checks. Local actions are explicit.
 package main
 
 import (
@@ -33,14 +33,21 @@ func main() {
 }
 
 func rootCmd() *cobra.Command {
-	cfg := &config.Config{URL: config.DefaultURL, Token: config.TokenFromEnv()}
+	cfg := &config.Config{
+		URL:          config.DefaultURL,
+		Token:        config.TokenFromEnv(),
+		ObserveToken: config.ScopedTokenFromEnv("OBSERVE"),
+		ToolsToken:   config.ScopedTokenFromEnv("TOOLS"),
+		AdminToken:   config.ScopedTokenFromEnv("ADMIN"),
+	}
 	root := &cobra.Command{
 		Use:   "aither",
 		Short: "Aither development CLI",
 		Long: "aither is the development CLI for Aither: pull request " +
 			"devkits from GitHub Packages, extension scaffolding and " +
-			"compatibility checks, service observation, and doctor " +
-			"checks for git, gh, and the service.\n\n" +
+			"compatibility checks, service observation, document " +
+			"routes, agent runs, and doctor checks for git, gh, and " +
+			"the service.\n\n" +
 			"With no subcommand it opens on Devkits. Commands mirror " +
 			"the tabs: devkit, extension, status, and doctor.",
 		SilenceUsage:  true,
@@ -58,17 +65,25 @@ func rootCmd() *cobra.Command {
 	}
 	flags := root.PersistentFlags()
 	flags.StringVar(&cfg.URL, "url", cfg.URL, "service base URL")
-	flags.StringVar(&cfg.Token, "token", cfg.Token, "bearer token (default from AITHER_TOKEN)")
+	flags.StringVar(&cfg.Token, "token", cfg.Token, "data-scope or legacy full-access bearer token (default from AITHER_TOKEN)")
+	flags.StringVar(&cfg.ObserveToken, "observe-token", cfg.ObserveToken, "observe-scope bearer token (default from AITHER_OBSERVE_TOKEN)")
+	flags.StringVar(&cfg.ToolsToken, "tools-token", cfg.ToolsToken, "tools-scope bearer token (default from AITHER_TOOLS_TOKEN)")
+	flags.StringVar(&cfg.AdminToken, "admin-token", cfg.AdminToken, "admin-scope bearer token (default from AITHER_ADMIN_TOKEN)")
 	flags.BoolVar(&cfg.Plain, "plain", false, "styled report without the dashboard")
 	flags.BoolVar(&cfg.JSON, "json", false, "machine-readable JSON output")
 	flags.BoolVar(&cfg.NoColor, "no-color", false, "disable ANSI color")
 
-	root.AddCommand(devkitCmd(cfg), doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), extensionCmd(cfg), versionCmd(cfg))
+	root.AddCommand(devkitCmd(cfg), doctorCmd(cfg), statusCmd(cfg), chatCmd(cfg), agentCmd(cfg), documentsCmd(cfg), persistenceCmd(cfg), extensionCmd(cfg), versionCmd(cfg))
 	return root
 }
 
 func newClient(cfg *config.Config) *client.Client {
-	return client.New(cfg.URL, cfg.Token)
+	return client.NewWithTokens(cfg.URL, client.Tokens{
+		Token:   cfg.Token,
+		Observe: cfg.ObserveToken,
+		Tools:   cfg.ToolsToken,
+		Admin:   cfg.AdminToken,
+	})
 }
 
 func printJSON(value any) error {

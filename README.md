@@ -3,11 +3,14 @@
 The development CLI for [Aither](https://github.com/watashi-00/Aither):
 pull request devkits from GitHub Packages, extension scaffolding,
 compatibility checks and official extension installs, service
-observation, and doctor checks for git,
+observation, document routes, agent runs, and doctor checks for git,
 gh, and the service.
 
-Service observation is read-only. The CLI never sends configuration
-or admin requests to the service. Local actions are explicit: download
+The CLI never sends configuration or extension hot-load requests;
+the service has no such routes. Document indexing and deletion,
+agent runs with named tools, and the admin-scoped persistence retry
+are explicit commands with their own scoped tokens. Local actions
+are explicit: download
 a selected devkit after checksum verification, scaffold a new
 extension without overwriting files, or install an official extension
 from its GitHub release after checksum verification.
@@ -65,6 +68,10 @@ holds the binary:
 ./aither doctor                  # scriptable checks
 ./aither doctor --tui            # Doctor tab
 ./aither chat "What is Aither?"
+./aither agent "Summarize the indexed notes"
+./aither documents index --file documents.json
+./aither documents retrieve "chunking" --limit 5
+./aither persistence status
 ```
 
 The harness has four tabs: **Devkits**, **Extensions**, **Service**,
@@ -82,8 +89,10 @@ request devkits are unmerged code.
 
 Extensions scans the current directory and `extensions/*/manifest.lua`.
 `n` scaffolds a new extension, creating the typed path when needed.
+`i` installs an official extension by name into `extensions/`, with
+checksum and dependency verification and no overwrite.
 A deprecated compatibility contract still loads and is shown as a
-warning, not a failure. Official extensions install from the command line by short name, as below.
+warning, not a failure. Official extensions also install from the command line by short name, as below.
 
 Service groups the previous **Overview**, **Metrics**, and **Chat**
 views under `o`, `m`, and `c`. Offline is a state inside the interface,
@@ -98,7 +107,10 @@ Packages, and the service. `r` reruns the checks.
 | Flag | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `--url` | | `http://127.0.0.1:8080` | service base URL |
-| `--token` | `AITHER_TOKEN` | | bearer token, when the service requires one |
+| `--token` | `AITHER_TOKEN` | | data-scope or legacy full-access bearer token |
+| `--observe-token` | `AITHER_OBSERVE_TOKEN` | | observe-scope token for metrics and persistence status |
+| `--tools-token` | `AITHER_TOOLS_TOKEN` | | tools-scope token for agent runs naming tools |
+| `--admin-token` | `AITHER_ADMIN_TOKEN` | | admin-scope token for the persistence retry |
 | `--plain` | | | styled report without the dashboard |
 | `--json` | | | machine-readable JSON output |
 | `--no-color` | | | disable ANSI color |
@@ -157,6 +169,26 @@ covers the GitHub token on overridden API base URLs.
   them. `--plain` and `--json` print one service snapshot instead.
 - `aither chat [prompt]`: one prompt to `/v1/chat/stream`, deltas
   printed as they arrive, `--json` for the structured final response.
+- `aither agent [prompt] [--tool NAME]... [--max-steps N]
+  [--max-tool-calls N] [--max-duration-ms N]`: one stateless agent
+  run on `/v1/agent/run`. A named tool must be a Lua tool the service
+  operator registered and allowlisted, and naming one uses the
+  tools-scope token. The result carries the stop reason, step and
+  tool counts, tool lifecycle events, and the final response.
+- `aither documents index --file documents.json [--options-json JSON]`:
+  index a JSON array of `{id, text, metadata}` documents, or an object
+  with a `documents` array; `--file -` reads stdin.
+- `aither documents delete ID...`: delete documents by ID.
+- `aither documents retrieve QUERY [--limit N] [--filter-json JSON]
+  [--min-score X]`: retrieve matching documents from `/v1/retrieve`.
+- `aither documents embedding-index-status` and
+  `aither documents reindex`, each with `[--batch-size N] [--model M]
+  [--dimensions N]`: report or run the embedding index migration.
+- `aither documents prune-tombstones [--retention-seconds N]
+  [--now-epoch-seconds N]`: prune expired document tombstones.
+- `aither persistence status`: pending outbox counts, observe scope.
+- `aither persistence retry [--force]`: trigger one outbox retry pass
+  now instead of waiting for the service interval, admin scope.
 - `aither extension`: open the Extensions tab.
 - `aither extension scaffold PATH [--name NAME] [--version VERSION]
   [--aither-version VERSION] [--compatibility N]`: create an extension

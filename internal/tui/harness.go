@@ -1,8 +1,8 @@
 // Package tui is the uplink-style development harness: banner, tabs,
 // a navigable list pane and a detail pane, pull request devkits,
 // extensions, service observation, and doctor checks. Service
-// observation is read-only; local actions are explicit downloads and
-// extension scaffolding.
+// observation is read-only; local actions are explicit downloads,
+// extension scaffolding, and official extension installs.
 package tui
 
 import (
@@ -117,6 +117,12 @@ type extensionScaffoldMsg struct {
 	err  error
 }
 
+type extensionInstallMsg struct {
+	name string
+	path string
+	err  error
+}
+
 type checkState struct {
 	name    string
 	state   string // pending, running, pass, warn, fail, skip
@@ -148,6 +154,9 @@ type Options struct {
 	ExtensionDir      string
 	LoadExtensions    func(dir string) ([]extension.Status, []string)
 	ScaffoldExtension func(path string) error
+	// InstallExtension installs one official extension by name into
+	// the local extensions directory. Tests inject a fake.
+	InstallExtension func(name string) (string, error)
 }
 
 type model struct {
@@ -183,6 +192,8 @@ type model struct {
 	extensionStatus  string
 	scaffoldTyping   bool
 	scaffoldInput    string
+	installTyping    bool
+	installInput     string
 
 	snapshot      render.Snapshot
 	loaded        bool
@@ -226,6 +237,18 @@ func NewModelWithOptions(c *client.Client, interval time.Duration, version strin
 	}
 	if options.LoadExtensions == nil {
 		options.LoadExtensions = scanExtensions
+	}
+	if options.InstallExtension == nil {
+		options.InstallExtension = func(name string) (string, error) {
+			ctx, cancel := context.WithTimeout(
+				context.Background(), 2*time.Minute)
+			defer cancel()
+			result, err := extension.NewOfficialClient("", "").Install(
+				ctx, name,
+				filepath.Join(options.ExtensionDir, "extensions"),
+				false)
+			return result.Path, err
+		}
 	}
 	if options.ScaffoldExtension == nil {
 		options.ScaffoldExtension = func(path string) error {
@@ -514,6 +537,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.extensionStatus = "created extension scaffold in " + msg.path
 		return m, m.loadExtensions()
+	case extensionInstallMsg:
+		if msg.err != nil {
+			m.extensionStatus = "install failed: " + msg.err.Error()
+			return m, nil
+		}
+		m.extensionStatus = "installed official extension " + msg.name +
+			" in " + msg.path
+		return m, m.loadExtensions()
 	case doctorEventMsg:
 		if msg.done {
 			m.doctorRun = false
@@ -643,6 +674,27 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.tab == TabExtensions && m.installTyping {
+		switch key {
+		case "esc":
+			m.installTyping = false
+		case "enter":
+			name := strings.TrimSpace(m.installInput)
+			if name == "" {
+				return m, nil
+			}
+			m.installTyping = false
+			m.installInput = ""
+			installExtension := m.options.InstallExtension
+			return m, func() tea.Msg {
+				path, err := installExtension(name)
+				return extensionInstallMsg{name: name, path: path, err: err}
+			}
+		default:
+			m.installInput, _ = typeInto(m.installInput, msg)
+		}
+		return m, nil
+	}
 	if m.tab == TabExtensions && m.scaffoldTyping {
 		switch key {
 		case "esc":
@@ -768,6 +820,11 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.tab == TabExtensions {
 			m.scaffoldTyping = true
 			m.scaffoldInput = ""
+		}
+	case "i":
+		if m.tab == TabExtensions {
+			m.installTyping = true
+			m.installInput = ""
 		}
 	case "r":
 		switch m.tab {
@@ -1080,8 +1137,10 @@ func (m model) footer(w int) string {
 	case TabExtensions:
 		if m.scaffoldTyping {
 			keys = "type path · enter create · esc cancel"
+		} else if m.installTyping {
+			keys = "type official name · enter install · esc cancel"
 		} else {
-			keys = "↑↓ move · n scaffold · r refresh · tab next · q quit"
+			keys = "↑↓ move · n scaffold · i install official · r refresh · q quit"
 		}
 	case TabDoctor:
 		keys = "↑↓ move · r rerun checks · tab next · ? help · q quit"
@@ -1101,7 +1160,7 @@ func (m model) footer(w int) string {
 		case TabDevkits:
 			keys = "↑↓ · / filter · d download · a all · r · q quit"
 		case TabExtensions:
-			keys = "↑↓ · n scaffold · r · tab · q quit"
+			keys = "↑↓ · n scaffold · i install · r · q quit"
 		case TabDoctor:
 			keys = "↑↓ · r rerun · tab · ? · q quit"
 		case TabService:
@@ -1162,7 +1221,9 @@ the filter and esc restores the previous one.
 d downloads the selected devkit and a downloads every devkit published
 for the same pull request version. Checksums and embedded metadata are
 verified before installation. Pull request devkits are unmerged code.
-Extensions: n scaffolds a new extension. Deprecated compatibility
+Extensions: n scaffolds a new extension. i installs an official
+extension by name into extensions/, with checksum and dependency
+verification and no overwrite. Deprecated compatibility
 still loads; it is a warning, not a failure.
 Service: o Overview · m Metrics · c Chat. Chat enter or i types,
 enter sends, esc navigates.
