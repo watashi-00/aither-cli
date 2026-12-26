@@ -108,7 +108,12 @@ Packages, and the service. `r` reruns the checks.
 The service binds loopback by default and requires the `Host` to be
 `localhost`, `127.0.0.1`, or `[::1]` with the exact service port. In
 Docker deployments a bearer token is required unless
-`AITHER_SERVICE_ALLOW_NO_AUTH=1` is explicitly set.
+`AITHER_SERVICE_ALLOW_NO_AUTH=1` is explicitly set. The CLI only sends
+a bearer token over TLS (`https://`) or to a loopback address
+(`localhost`, `127.0.0.1`, `[::1]`) over plain HTTP, including after a
+redirect; a plain-HTTP remote `--url` with a token fails with a clear
+error instead of sending the credential in clear text. The same rule
+covers the GitHub token on overridden API base URLs.
 
 ## Commands
 

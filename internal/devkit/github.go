@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/watashi-00/aither-cli/internal/tokenurl"
 )
 
 // Client talks to GitHub pull requests and GitHub Packages. The token
@@ -96,11 +98,15 @@ func (c *Client) request(ctx context.Context, rawURL, accept string) (*http.Resp
 	req.Header.Set("User-Agent", "aither-cli")
 	// Registry metadata names the tarball URL. Only send the
 	// GitHub Packages token to the configured GitHub hosts, never
-	// to an arbitrary host named by that metadata.
+	// to an arbitrary host named by that metadata, and only over
+	// TLS or to a loopback address.
 	if token := c.token(ctx); token != "" && c.trustedHost(req.URL) {
+		if err := tokenurl.Check(rawURL); err != nil {
+			return nil, err
+		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	return c.httpClient().Do(req)
+	return tokenurl.GuardRedirects(c.httpClient()).Do(req)
 }
 
 func (c *Client) trustedHost(target *url.URL) bool {
