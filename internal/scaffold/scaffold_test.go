@@ -43,7 +43,7 @@ func TestWriteScaffoldsExtensionWithoutOverwriting(t *testing.T) {
 	}
 	for _, want := range []string{
 		`version = "1.0.0"`,
-		`aither_version = "0.7.0"`,
+		`aither_version = "0.9.0"`,
 		`compatibility = 1`,
 		`functions = "functions"`,
 		`requires = {}`,

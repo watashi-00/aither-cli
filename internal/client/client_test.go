@@ -90,6 +90,26 @@ func TestMetricsAuthRejected(t *testing.T) {
 	}
 }
 
+func TestTokenRefusedOverPlainHTTPRemote(t *testing.T) {
+	// A token must never cross plain http to a remote host; the
+	// request fails before anything is sent, naming the rule and
+	// never the token. The loopback httptest services above prove
+	// the allowed http case, and https is covered by tokenurl.
+	for _, baseURL := range []string{
+		"http://service.example.com:8080",
+		"http://192.0.2.10:8080",
+	} {
+		_, err := New(baseURL, "secret-token").Health(context.Background())
+		if err == nil ||
+			!strings.Contains(err.Error(), "refusing to send the bearer token") {
+			t.Fatalf("Health(%q) error = %v", baseURL, err)
+		}
+		if strings.Contains(err.Error(), "secret-token") {
+			t.Fatalf("error leaks the token: %v", err)
+		}
+	}
+}
+
 func TestChatStreamParsing(t *testing.T) {
 	server := fakeService(t, "")
 	var text strings.Builder

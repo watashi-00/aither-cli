@@ -16,7 +16,7 @@ import (
 
 const (
 	// CurrentAitherVersion is the Aither release new scaffolds target.
-	CurrentAitherVersion = "0.7.0"
+	CurrentAitherVersion = "0.9.0"
 	// CurrentCompatibility is the extension compatibility contract of
 	// the current runtime. It only moves when an existing extension API
 	// changes or is removed; adding API does not move it.

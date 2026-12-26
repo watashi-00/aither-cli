@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/watashi-00/aither-cli/internal/tokenurl"
 )
 
 // Client talks to one Aither service instance.
@@ -23,6 +25,9 @@ type Client struct {
 }
 
 // New builds a client for the given service base URL and bearer token.
+// The token is only ever sent over TLS or to a loopback address;
+// a plain-http remote URL with a token fails every request with a
+// clear error instead of sending the credential in clear text.
 func New(baseURL, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
@@ -63,6 +68,11 @@ func (c *Client) request(ctx context.Context, method, path string, payload []byt
 	if payload != nil {
 		body = bytes.NewReader(payload)
 	}
+	if c.token != "" {
+		if err := tokenurl.Check(c.baseURL + path); err != nil {
+			return nil, 0, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return nil, 0, err
@@ -74,7 +84,7 @@ func (c *Client) request(ctx context.Context, method, path string, payload []byt
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	start := time.Now()
-	resp, err := c.http.Do(req)
+	resp, err := tokenurl.GuardRedirects(c.http).Do(req)
 	return resp, time.Since(start), err
 }
 

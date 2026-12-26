@@ -21,6 +21,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/watashi-00/aither-cli/internal/tokenurl"
 )
 
 // Official extensions live in the watashi-00/aither-extensions
@@ -867,11 +869,19 @@ func (c *OfficialClient) getJSON(ctx context.Context, endpoint string, target an
 }
 
 // fetch downloads rawURL with a size limit. The token is only sent
-// when api is set, so credentials never reach asset or archive hosts.
+// when api is set, so credentials never reach asset or archive hosts,
+// and only over TLS or to a loopback address: an overridden API base
+// URL on plain http to a remote host must not receive it in clear
+// text.
 func (c *OfficialClient) fetch(ctx context.Context, rawURL string, limit int64, api bool) ([]byte, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
 		return nil, fmt.Errorf("invalid download URL %q", rawURL)
+	}
+	if api && c.Token != "" {
+		if err := tokenurl.Check(rawURL); err != nil {
+			return nil, err
+		}
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -889,7 +899,7 @@ func (c *OfficialClient) fetch(ctx context.Context, rawURL string, limit int64, 
 	if client == nil {
 		client = http.DefaultClient
 	}
-	response, err := client.Do(request)
+	response, err := tokenurl.GuardRedirects(client).Do(request)
 	if err != nil {
 		return nil, err
 	}
